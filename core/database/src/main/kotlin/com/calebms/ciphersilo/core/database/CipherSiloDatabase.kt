@@ -18,7 +18,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SyncWatermarkEntity::class,
         DeviceProfileEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class CipherSiloDatabase : RoomDatabase() {
@@ -41,13 +41,20 @@ abstract class CipherSiloDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE files ADD COLUMN hasThumbnail INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE files ADD COLUMN thumbEncryptedSizeBytes INTEGER")
+            }
+        }
+
         fun create(context: Context): CipherSiloDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 CipherSiloDatabase::class.java,
                 DB_NAME
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
     }
 }

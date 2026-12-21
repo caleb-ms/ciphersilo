@@ -146,6 +146,7 @@ class MainActivity : FragmentActivity() {
         setContent {
             val themeMode by container.themeMode.collectAsState()
             val blockViewerScreenshots by container.blockViewerScreenshots.collectAsState()
+            val loadCloudThumbnailsOnMobileData by container.loadCloudThumbnailsOnMobileData.collectAsState()
             val systemDark = isSystemInDarkTheme()
             val useDarkTheme = when (themeMode) {
                 ThemeMode.SYSTEM -> systemDark
@@ -295,6 +296,8 @@ class MainActivity : FragmentActivity() {
                             onSelectThemeMode = { container.setThemeMode(it) },
                             blockViewerScreenshots = blockViewerScreenshots,
                             onToggleBlockViewerScreenshots = { container.setBlockViewerScreenshots(it) },
+                            loadCloudThumbnailsOnMobileData = loadCloudThumbnailsOnMobileData,
+                            onToggleCloudThumbnailsOnMobileData = { container.setLoadCloudThumbnailsOnMobileData(it) },
                             onMediaViewerOpenChanged = { open -> isMediaViewerOpen = open },
                             aboutInfo = aboutInfo,
                             onOpenUrl = { url -> openExternalUrl(url, showSnackbar) },
@@ -586,6 +589,8 @@ private fun UnlockedAppShell(
     onSelectThemeMode: (ThemeMode) -> Unit,
     blockViewerScreenshots: Boolean,
     onToggleBlockViewerScreenshots: (Boolean) -> Unit,
+    loadCloudThumbnailsOnMobileData: Boolean,
+    onToggleCloudThumbnailsOnMobileData: (Boolean) -> Unit,
     onMediaViewerOpenChanged: (Boolean) -> Unit,
     aboutInfo: AppAboutInfo,
     onOpenUrl: (String) -> Unit,
@@ -722,6 +727,8 @@ private fun UnlockedAppShell(
                     1 -> VaultScreen(
                         controller = vaultController,
                         onOpenLocalFile = onOpenLocalFile,
+                        cloudThumbnailSource = session.cloudThumbnailSource,
+                        loadCloudThumbnailsOnMobileData = loadCloudThumbnailsOnMobileData,
                         onOpenPhotoViewer = { photos, initialId ->
                             activePhotoViewer = photos to initialId
                         },
@@ -749,6 +756,8 @@ private fun UnlockedAppShell(
                         },
                         blockViewerScreenshots = blockViewerScreenshots,
                         onToggleBlockViewerScreenshots = onToggleBlockViewerScreenshots,
+                        loadCloudThumbnailsOnMobileData = loadCloudThumbnailsOnMobileData,
+                        onToggleCloudThumbnailsOnMobileData = onToggleCloudThumbnailsOnMobileData,
                         themeMode = themeMode,
                         onSelectThemeMode = onSelectThemeMode,
                         bucketPreset = session.bucketConfig.preset,

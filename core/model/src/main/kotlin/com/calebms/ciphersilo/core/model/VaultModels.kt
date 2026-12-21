@@ -49,7 +49,9 @@ data class VaultFile(
     val isDeleted: Boolean,
     val localUri: String?,
     val localPresenceState: LocalPresenceState,
-    val localLastCheckedAtEpochMs: Long?
+    val localLastCheckedAtEpochMs: Long?,
+    val hasThumbnail: Boolean = false,
+    val thumbEncryptedSizeBytes: Long? = null
 )
 
 data class FolderDeletionSummary(

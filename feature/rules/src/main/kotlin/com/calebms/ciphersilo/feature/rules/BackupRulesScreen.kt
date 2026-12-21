@@ -149,12 +149,19 @@ fun BackupRulesScreen(
         }
 
         rules.forEach { rule ->
+            val requiresSafOnPlay = !controller.allowAllFilesAccess && rule.sourceType == BackupSourceType.FS_PATH
             RuleCard(
                 rule = rule,
+                requiresSafOnPlay = requiresSafOnPlay,
                 onToggleEnabled = { enabled ->
-                    scope.launch {
-                        controller.toggleRuleEnabled(rule, enabled)
-                        onShowSnackbar("${rule.sourceLabel} ${if (enabled) "enabled" else "paused"}")
+                    if (enabled && requiresSafOnPlay) {
+                        onShowSnackbar("Select a Downloads subfolder via SAF on Google Play builds.")
+                        onPickSafFolder()
+                    } else {
+                        scope.launch {
+                            controller.toggleRuleEnabled(rule, enabled)
+                            onShowSnackbar("${rule.sourceLabel} ${if (enabled) "enabled" else "paused"}")
+                        }
                     }
                 },
                 onToggleVideos = { include ->
@@ -188,6 +195,16 @@ fun BackupRulesScreen(
                 Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Add Root Downloads/ (FOSS)")
+            }
+        } else {
+            OutlinedButton(
+                onClick = onPickSafFolder,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Add Downloads Subfolder (SAF)")
             }
         }
 
@@ -227,6 +244,7 @@ fun BackupRulesScreen(
 @Composable
 private fun RuleCard(
     rule: BackupRule,
+    requiresSafOnPlay: Boolean = false,
     onToggleEnabled: (Boolean) -> Unit,
     onToggleVideos: (Boolean) -> Unit,
     onDelete: () -> Unit
@@ -264,7 +282,7 @@ private fun RuleCard(
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        rule.sourceLabel,
+                        if (requiresSafOnPlay) "Downloads subfolder (SAF required)" else rule.sourceLabel,
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

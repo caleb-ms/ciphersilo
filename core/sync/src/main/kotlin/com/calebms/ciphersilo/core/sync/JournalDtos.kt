@@ -34,7 +34,9 @@ sealed interface JournalOpDto {
         val createdAtEpochMs: Long,
         override val updatedAtEpochMs: Long,
         override val isDeleted: Boolean,
-        override val modifiedByDeviceId: String
+        override val modifiedByDeviceId: String,
+        val hasThumbnail: Boolean = false,
+        val thumbEncryptedSizeBytes: Long? = null
     ) : JournalOpDto
 
     @Serializable
@@ -53,7 +55,9 @@ sealed interface JournalOpDto {
         val originalCreatedAtEpochMs: Long,
         override val updatedAtEpochMs: Long,
         override val isDeleted: Boolean,
-        override val modifiedByDeviceId: String
+        override val modifiedByDeviceId: String,
+        val hasThumbnail: Boolean = false,
+        val thumbEncryptedSizeBytes: Long? = null
     ) : JournalOpDto
 }
 
@@ -116,7 +120,9 @@ fun StoredFileRecord.toJournalOp(): JournalOpDto.UpsertFile = JournalOpDto.Upser
     originalCreatedAtEpochMs = file.originalCreatedAtEpochMs,
     updatedAtEpochMs = file.updatedAtEpochMs,
     isDeleted = file.isDeleted,
-    modifiedByDeviceId = modifiedByDeviceId
+    modifiedByDeviceId = modifiedByDeviceId,
+    hasThumbnail = file.hasThumbnail,
+    thumbEncryptedSizeBytes = file.thumbEncryptedSizeBytes
 )
 
 fun JournalOpDto.UpsertFile.toStoredRecord(): StoredFileRecord = StoredFileRecord(
@@ -136,7 +142,9 @@ fun JournalOpDto.UpsertFile.toStoredRecord(): StoredFileRecord = StoredFileRecor
         isDeleted = isDeleted,
         localUri = null,
         localPresenceState = LocalPresenceState.CLOUD_ONLY,
-        localLastCheckedAtEpochMs = null
+        localLastCheckedAtEpochMs = null,
+        hasThumbnail = hasThumbnail,
+        thumbEncryptedSizeBytes = thumbEncryptedSizeBytes
     ),
     modifiedByDeviceId = modifiedByDeviceId
 )

@@ -101,6 +101,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.calebms.ciphersilo.core.model.CloudThumbnailSource
 import com.calebms.ciphersilo.core.model.LocalPresenceState
 import com.calebms.ciphersilo.core.model.TransferTask
 import com.calebms.ciphersilo.core.model.VaultFile
@@ -112,6 +113,8 @@ import kotlinx.coroutines.launch
 fun VaultScreen(
     controller: VaultBrowserController,
     onOpenLocalFile: (localUri: String) -> Unit,
+    cloudThumbnailSource: CloudThumbnailSource? = null,
+    loadCloudThumbnailsOnMobileData: Boolean = false,
     onOpenPhotoViewer: (photos: List<VaultFile>, initialFileId: String) -> Unit = { _, _ -> },
     onOpenVideoPlayer: (file: VaultFile) -> Unit = {},
     onShowSnackbar: (String) -> Unit = {},
@@ -493,6 +496,8 @@ fun VaultScreen(
                     onDeleteFolder = { scope.launch { controller.requestDeleteFolder(it.folderId) } },
                     onFileClick = handleFileTap,
                     onFileLongPress = { controller.toggleSelectFile(it.fileId) },
+                    cloudThumbnailSource = cloudThumbnailSource,
+                    loadCloudThumbnailsOnMobileData = loadCloudThumbnailsOnMobileData,
                     onShowAllItems = { controller.setFilter(VaultMediaFilter.ALL) }
                 )
             } else {
@@ -514,6 +519,8 @@ fun VaultScreen(
                     onDeleteFolder = { scope.launch { controller.requestDeleteFolder(it.folderId) } },
                     onFileClick = handleFileTap,
                     onFileLongPress = { controller.toggleSelectFile(it.fileId) },
+                    cloudThumbnailSource = cloudThumbnailSource,
+                    loadCloudThumbnailsOnMobileData = loadCloudThumbnailsOnMobileData,
                     onOpenLocalFile = onOpenLocalFile,
                     onDownloadFile = { scope.launch { controller.downloadFile(it.fileId) } },
                     onMoveFile = { file ->
@@ -617,6 +624,8 @@ private fun VaultGridContent(
     onDeleteFolder: (VaultFolder) -> Unit,
     onFileClick: (VaultFile) -> Unit,
     onFileLongPress: (VaultFile) -> Unit,
+    cloudThumbnailSource: CloudThumbnailSource?,
+    loadCloudThumbnailsOnMobileData: Boolean,
     onShowAllItems: () -> Unit
 ) {
     LazyVerticalGrid(
@@ -654,6 +663,8 @@ private fun VaultGridContent(
                     file = file,
                     isSelected = file.fileId in selectedFileIds,
                     isSelectionMode = isSelectionMode,
+                    cloudThumbnailSource = cloudThumbnailSource,
+                    loadCloudThumbnailsOnMobileData = loadCloudThumbnailsOnMobileData,
                     onClick = { onFileClick(file) },
                     onLongPress = { onFileLongPress(file) }
                 )
@@ -709,6 +720,8 @@ private fun VaultListContent(
     onDeleteFolder: (VaultFolder) -> Unit,
     onFileClick: (VaultFile) -> Unit,
     onFileLongPress: (VaultFile) -> Unit,
+    cloudThumbnailSource: CloudThumbnailSource?,
+    loadCloudThumbnailsOnMobileData: Boolean,
     onOpenLocalFile: (String) -> Unit,
     onDownloadFile: (VaultFile) -> Unit,
     onMoveFile: (VaultFile) -> Unit,
@@ -737,6 +750,8 @@ private fun VaultListContent(
                     file = file,
                     isSelected = file.fileId in selectedFileIds,
                     isSelectionMode = isSelectionMode,
+                    cloudThumbnailSource = cloudThumbnailSource,
+                    loadCloudThumbnailsOnMobileData = loadCloudThumbnailsOnMobileData,
                     onClick = { onFileClick(file) },
                     onLongPress = { onFileLongPress(file) },
                     onOpenLocalFile = onOpenLocalFile,
@@ -862,18 +877,29 @@ private fun VaultGridTile(
     file: VaultFile,
     isSelected: Boolean,
     isSelectionMode: Boolean,
+    cloudThumbnailSource: CloudThumbnailSource?,
+    loadCloudThumbnailsOnMobileData: Boolean,
     onClick: () -> Unit,
     onLongPress: () -> Unit
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
-    val imageLoader = remember(context) { VaultImageLoaderHolder.get(context) }
+    val imageLoader = remember(context, cloudThumbnailSource) {
+        VaultImageLoaderHolder.get(context, cloudThumbnailSource)
+    }
     val category = remember(file.mimeType, file.displayName) { classifyVaultFile(file) }
+    val isMedia = category == VaultMediaFilter.PHOTOS || category == VaultMediaFilter.VIDEOS
     val canShowLocalThumb = file.localPresenceState == LocalPresenceState.LOCAL_AND_BACKED_UP &&
         !file.localUri.isNullOrBlank() &&
-        (category == VaultMediaFilter.PHOTOS || category == VaultMediaFilter.VIDEOS)
+        isMedia
+    val allowCloudThumb = isMedia &&
+        file.hasThumbnail &&
+        cloudThumbnailSource != null &&
+        (!isMeteredNetwork(context) || loadCloudThumbnailsOnMobileData)
     var localThumbFailed by remember(file.fileId, file.localUri) { mutableStateOf(false) }
-    val showCoilThumb = canShowLocalThumb && !localThumbFailed
+    var cloudThumbFailed by remember(file.fileId, file.blobId) { mutableStateOf(false) }
+    val showLocalThumb = canShowLocalThumb && !localThumbFailed
+    val showCloudThumb = !showLocalThumb && allowCloudThumb && !cloudThumbFailed
 
     val shape = RoundedCornerShape(12.dp)
     val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
@@ -893,7 +919,7 @@ private fun VaultGridTile(
                 }
             )
     ) {
-        if (showCoilThumb) {
+        if (showLocalThumb) {
             val request = remember(file.localUri) {
                 ImageRequest.Builder(context)
                     .data(file.localUri)
@@ -909,8 +935,24 @@ private fun VaultGridTile(
                 onError = { localThumbFailed = true },
                 modifier = Modifier.fillMaxSize()
             )
+        } else if (showCloudThumb) {
+            val request = remember(file.blobId) {
+                ImageRequest.Builder(context)
+                    .data(CloudThumbRequest(file))
+                    .size(256)
+                    .crossfade(true)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
+                imageLoader = imageLoader,
+                contentDescription = file.displayName,
+                contentScale = ContentScale.Crop,
+                onError = { cloudThumbFailed = true },
+                modifier = Modifier.fillMaxSize()
+            )
         } else {
-            // Phase A cloud-only / non-media / missing-local placeholder (zero blob download!).
+            // Phase A placeholder (no thumbnail yet, cellular data-saver ON, or non-media file).
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
@@ -1029,6 +1071,8 @@ private fun VaultListFileCard(
     file: VaultFile,
     isSelected: Boolean,
     isSelectionMode: Boolean,
+    cloudThumbnailSource: CloudThumbnailSource?,
+    loadCloudThumbnailsOnMobileData: Boolean,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
     onOpenLocalFile: (String) -> Unit,
@@ -1039,12 +1083,20 @@ private fun VaultListFileCard(
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
-    val imageLoader = remember(context) { VaultImageLoaderHolder.get(context) }
+    val imageLoader = remember(context, cloudThumbnailSource) {
+        VaultImageLoaderHolder.get(context, cloudThumbnailSource)
+    }
     val category = remember(file.mimeType, file.displayName) { classifyVaultFile(file) }
+    val isMedia = category == VaultMediaFilter.PHOTOS || category == VaultMediaFilter.VIDEOS
     val canShowLocalThumb = file.localPresenceState == LocalPresenceState.LOCAL_AND_BACKED_UP &&
         !file.localUri.isNullOrBlank() &&
-        (category == VaultMediaFilter.PHOTOS || category == VaultMediaFilter.VIDEOS)
+        isMedia
+    val allowCloudThumb = isMedia &&
+        file.hasThumbnail &&
+        cloudThumbnailSource != null &&
+        (!isMeteredNetwork(context) || loadCloudThumbnailsOnMobileData)
     var localThumbFailed by remember(file.fileId, file.localUri) { mutableStateOf(false) }
+    var cloudThumbFailed by remember(file.fileId, file.blobId) { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
 
     val (pillBg, pillFg, pillText) = when (file.localPresenceState) {
@@ -1120,6 +1172,22 @@ private fun VaultListFileCard(
                         contentDescription = file.displayName,
                         contentScale = ContentScale.Crop,
                         onError = { localThumbFailed = true },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (allowCloudThumb && !cloudThumbFailed) {
+                    val request = remember(file.blobId) {
+                        ImageRequest.Builder(context)
+                            .data(CloudThumbRequest(file))
+                            .size(160)
+                            .crossfade(true)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = request,
+                        imageLoader = imageLoader,
+                        contentDescription = file.displayName,
+                        contentScale = ContentScale.Crop,
+                        onError = { cloudThumbFailed = true },
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {

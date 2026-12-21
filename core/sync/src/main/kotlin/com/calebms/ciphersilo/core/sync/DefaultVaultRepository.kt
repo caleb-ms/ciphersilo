@@ -8,7 +8,9 @@ import com.calebms.ciphersilo.core.model.CipherSiloResult
 import com.calebms.ciphersilo.core.model.CryptoConstants
 import com.calebms.ciphersilo.core.model.CryptoEngine
 import com.calebms.ciphersilo.core.model.DeviceProfile
+import com.calebms.ciphersilo.core.model.EncryptedVideoStreamSession
 import com.calebms.ciphersilo.core.model.FolderDeletionSummary
+import com.calebms.ciphersilo.core.model.LocalPresenceState
 import com.calebms.ciphersilo.core.model.MasterKey
 import com.calebms.ciphersilo.core.model.MoveUndoToken
 import com.calebms.ciphersilo.core.model.StorageProvider
@@ -23,7 +25,9 @@ import com.calebms.ciphersilo.core.model.VaultFolder
 import com.calebms.ciphersilo.core.model.VaultRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.OutputStream
@@ -31,13 +35,19 @@ import java.nio.charset.StandardCharsets
 import java.util.ArrayDeque
 import java.util.UUID
 
+data class ThumbnailBackfillReport(
+    val scanned: Int,
+    val generated: Int,
+    val failed: Int
+)
+
 /**
  * Complete production implementation of [VaultRepository] backing the Dashboard, Vault Browser,
  * Backup Rules, and Settings/Repair screens.
  *
  * Security & correctness invariants:
  * - Folder rename and file move are strictly O(1) metadata edits (ZERO blob re-uploads).
- * - Deleting a folder tombstones descendants and deletes ONLY unreferenced blobs.
+ * - Deleting a folder tombstones descendants and deletes ONLY unreferenced blobs & thumbnails.
  * - `Main` root folder can NEVER be deleted.
  * - Passphrase rotation re-wraps MK in `vault.json` only (ZERO blob re-encryption).
  */
@@ -49,6 +59,7 @@ class DefaultVaultRepository(
     private val localDeviceId: String,
     private val backupPipeline: BackupPipelineEngine,
     private val masterKeyProvider: () -> MasterKey?,
+    private val thumbnailGenerator: ThumbnailGenerator = ThumbnailGenerator { _, _, _ -> null },
     private val clockEpochMs: () -> Long = System::currentTimeMillis,
     private val onPauseSyncRequested: () -> Unit = {}
 ) : VaultRepository {
@@ -308,6 +319,125 @@ class DefaultVaultRepository(
         return deleteUnreferencedBlobs(candidateBlobIds)
     }
 
+    /** Opens a zero-disk random-access encrypted video stream reader for [file]. */
+    fun openVideoStream(file: VaultFile): CipherSiloResult<EncryptedVideoStreamSession> {
+        val mk = requireMasterKey() ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+        val dek = when (val unwrapped = crypto.unwrapFileDek(mk, file.fileId, file.blobId, file.encryptedDekBase64)) {
+            is CipherSiloResult.Success -> unwrapped.value
+            is CipherSiloResult.Failure -> return unwrapped
+        }
+        return CipherSiloResult.Success(
+            EncryptedBlobChunkReader(
+                fileId = file.fileId,
+                blobId = file.blobId,
+                plainSizeBytes = file.plainSizeBytes,
+                encryptedSizeBytes = file.encryptedSizeBytes,
+                fileDek = dek,
+                storage = storage,
+                crypto = crypto
+            )
+        )
+    }
+
+    /** Manually generates and uploads encrypted `thumbs/` for local photos/videos missing one. */
+    suspend fun backfillMissingThumbnails(
+        onProgress: (processed: Int, total: Int, generated: Int) -> Unit = { _, _, _ -> }
+    ): CipherSiloResult<ThumbnailBackfillReport> = withContext(Dispatchers.IO) {
+        val mk = requireMasterKey() ?: return@withContext CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+        val candidates = localStore.getAllFileRecordsIncludingDeleted()
+            .map { it.file }
+            .filter { file ->
+                !file.isDeleted &&
+                    !file.hasThumbnail &&
+                    file.localPresenceState == LocalPresenceState.LOCAL_AND_BACKED_UP &&
+                    !file.localUri.isNullOrBlank() &&
+                    AndroidThumbnailGenerator.isThumbnailableMedia(file.mimeType, file.displayName)
+            }
+
+        var processed = 0
+        var generated = 0
+        var failed = 0
+        var sinceFlush = 0
+        val total = candidates.size
+        onProgress(0, total, 0)
+
+        try {
+            for (file in candidates) {
+                if (!currentCoroutineContext().isActive) throw CancellationException("Thumbnail backfill cancelled")
+                val localUri = file.localUri ?: continue
+                var uploadedSize: Long? = null
+                try {
+                    val webp = thumbnailGenerator.generateWebpThumbnail(localUri, file.mimeType, file.displayName)
+                    if (webp != null && webp.isNotEmpty()) {
+                        val dek = when (
+                            val unwrapped = crypto.unwrapFileDek(mk, file.fileId, file.blobId, file.encryptedDekBase64)
+                        ) {
+                            is CipherSiloResult.Success -> unwrapped.value
+                            is CipherSiloResult.Failure -> null
+                        }
+                        if (dek != null) {
+                            dek.use { fileDek ->
+                                val enc = crypto.encryptThumbnail(file.blobId, fileDek, webp)
+                                if (enc is CipherSiloResult.Success) {
+                                    val thumbKey = CryptoConstants.thumbObjectKey(file.blobId)
+                                    val put = storage.putObject(
+                                        key = thumbKey,
+                                        contentLength = enc.value.size.toLong(),
+                                        contentType = "application/octet-stream"
+                                    ) { ByteArrayInputStream(enc.value) }
+                                    if (put is CipherSiloResult.Success) {
+                                        uploadedSize = enc.value.size.toLong()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    uploadedSize = null
+                }
+
+                if (uploadedSize != null) {
+                    val nextUpdatedAt = maxOf(clockEpochMs(), file.updatedAtEpochMs + 1L)
+                    journalEngine.recordLocalFileMutation(
+                        file.copy(
+                            updatedAtEpochMs = nextUpdatedAt,
+                            hasThumbnail = true,
+                            thumbEncryptedSizeBytes = uploadedSize
+                        )
+                    )
+                    generated++
+                    sinceFlush++
+                    if (sinceFlush >= 20) {
+                        journalEngine.flushPendingJournal(mk)
+                        sinceFlush = 0
+                    }
+                } else {
+                    failed++
+                }
+                processed++
+                onProgress(processed, total, generated)
+            }
+        } finally {
+            if (sinceFlush > 0) {
+                runCatching { journalEngine.flushPendingJournal(mk) }
+            }
+        }
+
+        CipherSiloResult.Success(
+            ThumbnailBackfillReport(
+                scanned = total,
+                generated = generated,
+                failed = failed
+            )
+        )
+    }
+
+    suspend fun reconcileStaleTransfers(markAsPaused: Boolean = false) {
+        backupPipeline.reconcileStaleRunningTasks(markAsPaused = markAsPaused)
+    }
+
     /** Streams and decrypts a cloud blob directly into [destination] without buffering whole files in RAM. */
     suspend fun downloadAndDecryptFile(
         fileId: String,
@@ -445,6 +575,7 @@ class DefaultVaultRepository(
     override suspend fun pauseSync(): CipherSiloResult<Unit> {
         onPauseSyncRequested()
         backupPipeline.requestPause()
+        backupPipeline.reconcileStaleRunningTasks(markAsPaused = true)
         return CipherSiloResult.Success(Unit)
     }
 
@@ -494,6 +625,7 @@ class DefaultVaultRepository(
         for (blobId in candidateBlobIds) {
             if (localStore.countActiveReferencesToBlob(blobId) == 0) {
                 keysToDelete.add(CryptoConstants.blobObjectKey(blobId))
+                keysToDelete.add(CryptoConstants.thumbObjectKey(blobId))
             }
         }
         if (keysToDelete.isEmpty()) return CipherSiloResult.Success(Unit)

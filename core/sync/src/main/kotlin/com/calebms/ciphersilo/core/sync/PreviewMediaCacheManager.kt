@@ -1,6 +1,8 @@
 package com.calebms.ciphersilo.core.sync
 
+import com.calebms.ciphersilo.core.model.CipherSiloError
 import com.calebms.ciphersilo.core.model.CipherSiloResult
+import com.calebms.ciphersilo.core.model.EncryptedVideoStreamSession
 import com.calebms.ciphersilo.core.model.MediaPreviewSource
 import com.calebms.ciphersilo.core.model.PreviewLoadState
 import com.calebms.ciphersilo.core.model.VaultFile
@@ -35,8 +37,14 @@ class PreviewMediaCacheManager(
         onProgress: (Long) -> Unit,
         isCancelled: () -> Boolean
     ) -> CipherSiloResult<Long>,
+    private val streamSessionOpener: (VaultFile) -> CipherSiloResult<EncryptedVideoStreamSession> = {
+        CipherSiloResult.Failure(CipherSiloError.SyncError.SourceUnavailable("Streaming unavailable"))
+    },
     private val safetyBufferBytes: Long = DEFAULT_SAFETY_BUFFER_BYTES
 ) : MediaPreviewSource {
+
+    override fun openVideoStream(file: VaultFile): CipherSiloResult<EncryptedVideoStreamSession> =
+        streamSessionOpener(file)
 
     override fun loadPreview(file: VaultFile): Flow<PreviewLoadState> = channelFlow {
         if (!previewDir.exists() && !previewDir.mkdirs()) {

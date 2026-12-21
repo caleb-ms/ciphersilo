@@ -30,6 +30,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.apache.commons.codec.digest.Blake3
+import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.util.UUID
 
@@ -81,6 +82,7 @@ class BackupPipelineEngine(
     private val journalFlushBatchSize: Int = DEFAULT_JOURNAL_FLUSH_BATCH_SIZE,
     private val constraintChecker: PreflightConstraintChecker = PreflightConstraintChecker { null },
     private val uploader: ResumableMultipartUploader = ResumableMultipartUploader(),
+    private val thumbnailGenerator: ThumbnailGenerator = ThumbnailGenerator { _, _, _ -> null },
     private val clockEpochMs: () -> Long = System::currentTimeMillis
 ) {
     private val syncMutex = Mutex()
@@ -110,6 +112,24 @@ class BackupPipelineEngine(
                 lastError = null
             )
         }
+    }
+
+    /**
+     * Reconciles any transfer rows left in `RUNNING` state (e.g. after process kill, pause, or worker
+     * preemption) back to `PAUSED` or `QUEUED` so the Dashboard never displays `Uploading • 0 B`
+     * while idle.
+     */
+    suspend fun reconcileStaleRunningTasks(markAsPaused: Boolean = false): Int {
+        if (!markAsPaused && syncMutex.isLocked) return 0
+        val targetStatus = if (markAsPaused) TransferStatus.PAUSED else TransferStatus.QUEUED
+        var reconciled = 0
+        for (task in localStore.getPendingTransfers()) {
+            if (task.status == TransferStatus.RUNNING) {
+                localStore.upsertTransferTask(task.copy(status = targetStatus))
+                reconciled++
+            }
+        }
+        return reconciled
     }
 
     suspend fun runBackupCycle(
@@ -463,6 +483,7 @@ class BackupPipelineEngine(
             null
         }
 
+        var thumbUploadedBytes: Long? = null
         val uploadResult = dek.use { fileDek ->
             val encStream = EncryptingBlobInputStream(
                 crypto = crypto,
@@ -470,7 +491,7 @@ class BackupPipelineEngine(
                 fileDek = fileDek,
                 plaintextInput = mediaSource.openInputStream(task.localUri)
             )
-            encStream.use { stream ->
+            val blobRes = encStream.use { stream ->
                 uploader.uploadEncryptedBlob(
                     storage = storage,
                     key = blobKey,
@@ -504,6 +525,17 @@ class BackupPipelineEngine(
                     }
                 )
             }
+            if (blobRes is CipherSiloResult.Success) {
+                // Best-effort encrypted WebP thumbnail upload BEFORE committing journal record.
+                thumbUploadedBytes = tryUploadEncryptedThumbnail(
+                    blobId = checkpoint.blobId,
+                    fileDek = fileDek,
+                    localUri = task.localUri,
+                    mimeType = checkpoint.mimeType,
+                    displayName = checkpoint.displayName
+                )
+            }
+            blobRes
         }
 
         return when (uploadResult) {
@@ -526,7 +558,9 @@ class BackupPipelineEngine(
                         isDeleted = false,
                         localUri = task.localUri,
                         localPresenceState = LocalPresenceState.LOCAL_AND_BACKED_UP,
-                        localLastCheckedAtEpochMs = now
+                        localLastCheckedAtEpochMs = now,
+                        hasThumbnail = thumbUploadedBytes != null,
+                        thumbEncryptedSizeBytes = thumbUploadedBytes
                     )
                 )
                 localStore.upsertTransferTask(
@@ -564,6 +598,37 @@ class BackupPipelineEngine(
                     uploadResult
                 }
             }
+        }
+    }
+
+    private suspend fun tryUploadEncryptedThumbnail(
+        blobId: String,
+        fileDek: com.calebms.ciphersilo.core.model.FileDek,
+        localUri: String,
+        mimeType: String,
+        displayName: String
+    ): Long? {
+        return try {
+            val webp = thumbnailGenerator.generateWebpThumbnail(localUri, mimeType, displayName)
+                ?: return null
+            if (webp.isEmpty()) return null
+            val encrypted = when (val enc = crypto.encryptThumbnail(blobId, fileDek, webp)) {
+                is CipherSiloResult.Success -> enc.value
+                is CipherSiloResult.Failure -> return null
+            }
+            val thumbKey = CryptoConstants.thumbObjectKey(blobId)
+            when (
+                storage.putObject(
+                    key = thumbKey,
+                    contentLength = encrypted.size.toLong(),
+                    contentType = "application/octet-stream"
+                ) { ByteArrayInputStream(encrypted) }
+            ) {
+                is CipherSiloResult.Success -> encrypted.size.toLong()
+                is CipherSiloResult.Failure -> null
+            }
+        } catch (_: Throwable) {
+            null
         }
     }
 

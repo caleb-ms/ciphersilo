@@ -13,6 +13,7 @@ import com.calebms.ciphersilo.core.model.BackupRule
 import com.calebms.ciphersilo.core.model.BucketConfig
 import com.calebms.ciphersilo.core.model.CipherSiloError
 import com.calebms.ciphersilo.core.model.CipherSiloResult
+import com.calebms.ciphersilo.core.model.CloudThumbnailSource
 import com.calebms.ciphersilo.core.model.ConnectionProbeResult
 import com.calebms.ciphersilo.core.model.MasterKey
 import com.calebms.ciphersilo.core.model.MediaPreviewSource
@@ -23,10 +24,12 @@ import com.calebms.ciphersilo.core.model.ThemeMode
 import com.calebms.ciphersilo.core.model.UsageSummary
 import com.calebms.ciphersilo.core.storage.OkHttpS3StorageProvider
 import com.calebms.ciphersilo.core.sync.AndroidMediaStoreScanner
+import com.calebms.ciphersilo.core.sync.AndroidThumbnailGenerator
 import com.calebms.ciphersilo.core.sync.BackupPipelineEngine
 import com.calebms.ciphersilo.core.sync.BackupWorkScheduler
 import com.calebms.ciphersilo.core.sync.BackupWorkerRegistry
 import com.calebms.ciphersilo.core.sync.DefaultVaultRepository
+import com.calebms.ciphersilo.core.sync.EncryptedCloudThumbnailManager
 import com.calebms.ciphersilo.core.sync.PreviewMediaCacheManager
 import com.calebms.ciphersilo.core.sync.VaultBootstrapper
 import com.calebms.ciphersilo.feature.onboarding.OnboardingGateway
@@ -54,6 +57,7 @@ sealed interface SessionState {
         val bucketConfig: BucketConfig,
         val repository: DefaultVaultRepository,
         val previewSource: MediaPreviewSource,
+        val cloudThumbnailSource: CloudThumbnailSource,
         val prefsGateway: SyncPreferencesGateway,
         val settingsGateway: SettingsGateway
     ) : SessionState
@@ -80,8 +84,11 @@ class AppContainer(context: Context) {
     )
     private val crypto = CipherSiloCryptoEngine.android()
     private val mediaScanner = AndroidMediaStoreScanner(appContext)
+    private val thumbnailGenerator = AndroidThumbnailGenerator(appContext)
     private val workScheduler = BackupWorkScheduler(WorkManager.getInstance(appContext))
     val previewDir: File = File(appContext.cacheDir, PreviewMediaCacheManager.PREVIEW_DIR_NAME)
+    private val thumbCacheDir: File = File(appContext.cacheDir, EncryptedCloudThumbnailManager.THUMB_CACHE_DIR_NAME)
+    private val thumbCacheCipher = AndroidKeystoreAesGcmCipher("ciphersilo_thumb_cache_v1")
 
     fun clearAllMediaPreviews() {
         PreviewMediaCacheManager.clearDirectoryContents(previewDir)
@@ -305,7 +312,8 @@ class AppContainer(context: Context) {
             mediaSource = mediaScanner,
             localDeviceId = deviceId,
             deviceFriendlyName = deviceFriendlyName(),
-            appVersion = BuildConfig.VERSION_NAME
+            appVersion = BuildConfig.VERSION_NAME,
+            thumbnailGenerator = thumbnailGenerator
         )
         val repository = DefaultVaultRepository(
             storage = storage,
@@ -315,7 +323,15 @@ class AppContainer(context: Context) {
             localDeviceId = deviceId,
             backupPipeline = backupPipeline,
             masterKeyProvider = { activeMasterKey },
+            thumbnailGenerator = thumbnailGenerator,
             onPauseSyncRequested = { workScheduler.cancelImmediateSync() }
+        )
+        val cloudThumbnailSource = EncryptedCloudThumbnailManager(
+            cacheDir = thumbCacheDir,
+            localCipher = thumbCacheCipher,
+            storage = storage,
+            crypto = crypto,
+            masterKeyProvider = { activeMasterKey }
         )
         val previewSource = PreviewMediaCacheManager(
             previewDir = previewDir,
@@ -330,8 +346,15 @@ class AppContainer(context: Context) {
                     onBytesDecrypted = onProgress,
                     isCancelled = isCancelled
                 )
-            }
+            },
+            streamSessionOpener = { file -> repository.openVideoStream(file) }
         )
+        appScope.launch {
+            repository.reconcileStaleTransfers(markAsPaused = false)
+        }
+        BackupWorkerRegistry.onWorkerStopped = {
+            repository.reconcileStaleTransfers(markAsPaused = false)
+        }
         BackupWorkerRegistry.runner = {
             val mk = activeMasterKey
             if (mk == null) {
@@ -353,13 +376,14 @@ class AppContainer(context: Context) {
 
         val settingsGateway = object : SettingsGateway {
             override fun bucketSummary(): String =
-                "${config.preset.displayName} • ${config.bucketName} (${config.region})"
+                "${config.bucketName} • ${config.region}"
 
             override suspend fun changePassphrase(newPassphrase: CharArray): CipherSiloResult<Unit> =
                 repository.rotatePassphrase(newPassphrase)
 
             override suspend fun lockVaultNow() {
                 BackupWorkerRegistry.runner = null
+                BackupWorkerRegistry.onWorkerStopped = null
                 workScheduler.cancelImmediateSync()
                 clearAllMediaPreviews()
                 val bioEnabled = prefsFlow.value.biometricLockEnabled
@@ -380,12 +404,35 @@ class AppContainer(context: Context) {
                     flavor = BuildConfig.DISTRIBUTION_FLAVOR,
                     versionName = BuildConfig.VERSION_NAME
                 )
+
+            override fun clearThumbnailCache() {
+                cloudThumbnailSource.clearCache()
+            }
+
+            override suspend fun backfillMissingThumbnails(
+                onProgress: (processed: Int, total: Int, generated: Int) -> Unit
+            ): CipherSiloResult<String> = when (
+                val res = repository.backfillMissingThumbnails(onProgress)
+            ) {
+                is CipherSiloResult.Success -> {
+                    val r = res.value
+                    val msg = if (r.scanned == 0) {
+                        "All local photos & videos already have thumbnails."
+                    } else {
+                        "Generated ${r.generated} of ${r.scanned} thumbnail(s)" +
+                            if (r.failed > 0) " (${r.failed} skipped)." else "."
+                    }
+                    CipherSiloResult.Success(msg)
+                }
+                is CipherSiloResult.Failure -> res
+            }
         }
 
         return SessionState.Unlocked(
             bucketConfig = config,
             repository = repository,
             previewSource = previewSource,
+            cloudThumbnailSource = cloudThumbnailSource,
             prefsGateway = prefsGateway,
             settingsGateway = settingsGateway
         )
@@ -432,6 +479,11 @@ class AppContainer(context: Context) {
     )
     val blockViewerScreenshots: StateFlow<Boolean> = _blockViewerScreenshots.asStateFlow()
 
+    private val _loadCloudThumbnailsOnMobileData = MutableStateFlow(
+        uiPrefs.getBoolean(KEY_CLOUD_THUMBS_MOBILE_DATA, false)
+    )
+    val loadCloudThumbnailsOnMobileData: StateFlow<Boolean> = _loadCloudThumbnailsOnMobileData.asStateFlow()
+
     fun setThemeMode(mode: ThemeMode) {
         uiPrefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
         _themeMode.value = mode
@@ -440,6 +492,11 @@ class AppContainer(context: Context) {
     fun setBlockViewerScreenshots(enabled: Boolean) {
         uiPrefs.edit().putBoolean(KEY_BLOCK_VIEWER_SCREENSHOTS, enabled).apply()
         _blockViewerScreenshots.value = enabled
+    }
+
+    fun setLoadCloudThumbnailsOnMobileData(enabled: Boolean) {
+        uiPrefs.edit().putBoolean(KEY_CLOUD_THUMBS_MOBILE_DATA, enabled).apply()
+        _loadCloudThumbnailsOnMobileData.value = enabled
     }
 
     private fun loadThemeMode(): ThemeMode {
@@ -453,5 +510,6 @@ class AppContainer(context: Context) {
     companion object {
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_BLOCK_VIEWER_SCREENSHOTS = "block_viewer_screenshots"
+        private const val KEY_CLOUD_THUMBS_MOBILE_DATA = "cloud_thumbs_mobile_data"
     }
 }

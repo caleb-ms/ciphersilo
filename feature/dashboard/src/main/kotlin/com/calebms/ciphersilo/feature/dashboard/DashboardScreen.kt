@@ -128,7 +128,7 @@ fun DashboardScreen(
                 syncState = syncState,
                 isPaused = isPaused,
                 hasError = hasError,
-                remainingCount = activeTasks.count { it.status == TransferStatus.QUEUED || it.status == TransferStatus.RUNNING },
+                remainingCount = activeTasks.size,
                 onSyncNow = { scope.launch { controller.syncNow() } },
                 onPauseSync = { scope.launch { controller.pauseSync() } },
                 onUploadFiles = onRequestManualFilePicker
@@ -203,6 +203,7 @@ fun DashboardScreen(
             items(items = visibleTasks, key = { it.taskId }) { task ->
                 TransferRowCard(
                     task = task,
+                    isSyncing = syncState.isSyncing,
                     onPause = { scope.launch { controller.pauseTransfer(task.taskId) } },
                     onCancel = { scope.launch { controller.cancelTransfer(task.taskId) } }
                 )
@@ -514,15 +515,22 @@ private fun MetricTile(
 @Composable
 private fun TransferRowCard(
     task: TransferTask,
+    isSyncing: Boolean,
     onPause: () -> Unit,
     onCancel: () -> Unit
 ) {
     val fileLabel = task.displayName
         .ifBlank { task.localUri.substringAfterLast('/').substringAfterLast(':') }
         .ifBlank { "Pending file" }
+    val effectiveStatus = if (!isSyncing && task.status == TransferStatus.RUNNING) {
+        TransferStatus.QUEUED
+    } else {
+        task.status
+    }
+    val effectiveTask = if (effectiveStatus != task.status) task.copy(status = effectiveStatus) else task
     val directionLabel = when (task.direction) {
-        TransferDirection.UPLOAD -> if (task.status == TransferStatus.RUNNING) "Uploading" else "Upload"
-        TransferDirection.DOWNLOAD -> if (task.status == TransferStatus.RUNNING) "Downloading" else "Download"
+        TransferDirection.UPLOAD -> if (effectiveStatus == TransferStatus.RUNNING) "Uploading" else "Upload"
+        TransferDirection.DOWNLOAD -> if (effectiveStatus == TransferStatus.RUNNING) "Downloading" else "Download"
     }
     val rawProgress = if (task.totalBytes > 0L) {
         (task.bytesTransferred.toFloat() / task.totalBytes.toFloat()).coerceIn(0f, 1f)
@@ -564,9 +572,9 @@ private fun TransferRowCard(
                         overflow = TextOverflow.MiddleEllipsis
                     )
                     Text(
-                        text = "$directionLabel • ${formatTransferSubtitle(task)}",
+                        text = "$directionLabel • ${formatTransferSubtitle(effectiveTask)}",
                         style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                        color = when (task.status) {
+                        color = when (effectiveStatus) {
                             TransferStatus.FAILED -> MaterialTheme.colorScheme.error
                             TransferStatus.PAUSED -> MaterialTheme.colorScheme.tertiary
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
