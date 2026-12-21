@@ -42,7 +42,8 @@ sealed interface SessionState {
     data object NeedsOnboarding : SessionState
 
     data class Locked(
-        val bucketConfig: BucketConfig
+        val bucketConfig: BucketConfig,
+        val canUnlockWithBiometric: Boolean = false
     ) : SessionState
 
     data class Unlocked(
@@ -188,7 +189,8 @@ class AppContainer(context: Context) {
             val res = bootstrapperFor(config).unlockWithPassphrase(
                 config = config,
                 passphrase = passphrase,
-                deviceFriendlyName = deviceFriendlyName()
+                deviceFriendlyName = deviceFriendlyName(),
+                rebuildLocalIndex = false
             )
         ) {
             is CipherSiloResult.Success -> {
@@ -212,7 +214,8 @@ class AppContainer(context: Context) {
             val res = bootstrapperFor(config).unlockWithRecoveryKey(
                 config = config,
                 mnemonicWords = words,
-                deviceFriendlyName = deviceFriendlyName()
+                deviceFriendlyName = deviceFriendlyName(),
+                rebuildLocalIndex = false
             )
         ) {
             is CipherSiloResult.Success -> {
@@ -226,6 +229,39 @@ class AppContainer(context: Context) {
         }
     }
 
+    fun unlockWithBiometricVerified(): CipherSiloResult<Unit> {
+        val config = currentLockedConfig()
+            ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+        val cachedMk = secretStore.loadCachedMasterKey()
+            ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+        val prefs = secretStore.loadSyncPreferences()
+        prefsFlow.value = prefs
+        activateUnlockedSession(config, cachedMk)
+        workScheduler.applySchedule(prefs)
+        return CipherSiloResult.Success(Unit)
+    }
+
+    fun isBiometricLockEnabled(): Boolean = prefsFlow.value.biometricLockEnabled
+
+    fun ensureMasterKeyCachedForBiometric() {
+        activeMasterKey?.let { secretStore.saveCachedMasterKey(it) }
+    }
+
+    fun lockForBiometricResume() {
+        val unlocked = _sessionState.value as? SessionState.Unlocked ?: return
+        if (!prefsFlow.value.biometricLockEnabled) return
+        BackupWorkerRegistry.runner = null
+        workScheduler.cancelImmediateSync()
+        activeMasterKey?.let { secretStore.saveCachedMasterKey(it) }
+        activeMasterKey?.close()
+        activeMasterKey = null
+        val canBio = secretStore.loadCachedMasterKey() != null
+        _sessionState.value = SessionState.Locked(
+            bucketConfig = unlocked.bucketConfig,
+            canUnlockWithBiometric = canBio
+        )
+    }
+
     private fun determineInitialSessionState(): SessionState {
         val config = secretStore.loadBucketConfig() ?: return SessionState.NeedsOnboarding
         val prefs = secretStore.loadSyncPreferences()
@@ -235,8 +271,9 @@ class AppContainer(context: Context) {
                 workScheduler.applySchedule(prefs)
             }
         } else {
+            val canBio = cachedMk != null && prefs.biometricLockEnabled
             cachedMk?.close()
-            SessionState.Locked(config)
+            SessionState.Locked(config, canUnlockWithBiometric = canBio)
         }
     }
 
@@ -297,10 +334,17 @@ class AppContainer(context: Context) {
 
             override suspend fun lockVaultNow() {
                 BackupWorkerRegistry.runner = null
-                secretStore.clearCachedMasterKey()
+                workScheduler.cancelImmediateSync()
+                val bioEnabled = prefsFlow.value.biometricLockEnabled
+                if (bioEnabled) {
+                    activeMasterKey?.let { secretStore.saveCachedMasterKey(it) }
+                } else {
+                    secretStore.clearCachedMasterKey()
+                }
                 activeMasterKey?.close()
                 activeMasterKey = null
-                _sessionState.value = SessionState.Locked(config)
+                val canBio = bioEnabled && secretStore.loadCachedMasterKey() != null
+                _sessionState.value = SessionState.Locked(config, canUnlockWithBiometric = canBio)
             }
 
             override fun exportRedactedUsageReport(summary: UsageSummary): String =

@@ -56,4 +56,6 @@ interface VaultRepository {
     suspend fun pauseSync(): CipherSiloResult<Unit> = CipherSiloResult.Success(Unit)
 
     suspend fun rebuildLocalIndexFromBucket(): CipherSiloResult<Unit>
+
+    suspend fun refreshVaultFromBucket(): CipherSiloResult<Unit> = CipherSiloResult.Success(Unit)
 }

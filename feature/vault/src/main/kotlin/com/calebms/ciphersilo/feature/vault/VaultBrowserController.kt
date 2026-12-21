@@ -3,6 +3,9 @@ package com.calebms.ciphersilo.feature.vault
 import com.calebms.ciphersilo.core.model.CipherSiloResult
 import com.calebms.ciphersilo.core.model.FolderDeletionSummary
 import com.calebms.ciphersilo.core.model.LocalPresenceState
+import com.calebms.ciphersilo.core.model.TransferDirection
+import com.calebms.ciphersilo.core.model.TransferStatus
+import com.calebms.ciphersilo.core.model.TransferTask
 import com.calebms.ciphersilo.core.model.VaultFile
 import com.calebms.ciphersilo.core.model.VaultFolder
 import com.calebms.ciphersilo.core.model.VaultRepository
@@ -10,6 +13,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.update
 
@@ -25,11 +29,19 @@ fun VaultFile.shouldShowDownloadButton(): Boolean =
 fun VaultFile.shouldShowOpenLocalButton(): Boolean =
     localPresenceState == LocalPresenceState.LOCAL_AND_BACKED_UP
 
+fun VaultFile.presenceLabel(): String = when (localPresenceState) {
+    LocalPresenceState.LOCAL_AND_BACKED_UP -> "Saved locally & on cloud"
+    LocalPresenceState.CLOUD_ONLY -> "Cloud only"
+    LocalPresenceState.PENDING_UPLOAD -> "Uploading / Pending"
+    LocalPresenceState.CONFLICT -> "Conflict"
+}
+
 data class VaultUiState(
     val breadcrumbs: List<Pair<String, String>> = listOf("main-root" to "Main"),
     val viewMode: VaultViewMode = VaultViewMode.LIST,
     val selectedFileIds: Set<String> = emptySet(),
     val pendingDeletionWarning: FolderDeletionSummary? = null,
+    val isRefreshing: Boolean = false,
     val message: String? = null
 ) {
     val currentFolderId: String get() = breadcrumbs.last().first
@@ -50,6 +62,51 @@ class VaultBrowserController(
 
     val filesInCurrentFolder: Flow<List<VaultFile>> = _state.flatMapLatest { s ->
         repository.observeFiles(s.currentFolderId)
+    }
+
+    val pendingUploadsInCurrentFolder: Flow<List<TransferTask>> = combine(
+        _state,
+        repository.observeTransferQueue()
+    ) { s, queue ->
+        queue.filter { task ->
+            task.direction == TransferDirection.UPLOAD &&
+                task.targetFolderId == s.currentFolderId &&
+                (task.status == TransferStatus.QUEUED ||
+                    task.status == TransferStatus.RUNNING ||
+                    task.status == TransferStatus.PAUSED)
+        }
+    }
+
+    suspend fun ensureMainRootResolved() {
+        when (val res = repository.getMainRootFolder()) {
+            is CipherSiloResult.Success -> {
+                val root = res.value
+                _state.update { s ->
+                    if (s.breadcrumbs.size == 1 && s.breadcrumbs.first().first != root.folderId) {
+                        s.copy(breadcrumbs = listOf(root.folderId to root.name))
+                    } else if (s.breadcrumbs.size == 1 && s.breadcrumbs.first().second != root.name) {
+                        s.copy(breadcrumbs = listOf(root.folderId to root.name))
+                    } else {
+                        s
+                    }
+                }
+            }
+            is CipherSiloResult.Failure -> Unit
+        }
+    }
+
+    suspend fun refreshFromBucket() {
+        _state.update { it.copy(isRefreshing = true) }
+        val result = repository.refreshVaultFromBucket()
+        ensureMainRootResolved()
+        when (result) {
+            is CipherSiloResult.Success -> _state.update {
+                it.copy(isRefreshing = false, message = null)
+            }
+            is CipherSiloResult.Failure -> _state.update {
+                it.copy(isRefreshing = false, message = result.error.message)
+            }
+        }
     }
 
     fun openFolder(folder: VaultFolder) {

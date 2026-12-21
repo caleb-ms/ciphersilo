@@ -30,6 +30,8 @@ class VaultBrowserControllerTest {
         var deletedFolderId: String? = null
         var movedArgs: Pair<List<String>, String>? = null
         var deletedFiles: List<String>? = null
+        var refreshCalls = 0
+        var mainRoot = VaultFolder("persisted-root-id", null, "Main", true, 1L, 1L, false, "d")
 
         override fun observeSyncState(): Flow<SyncState> = MutableStateFlow(SyncState())
         override fun observeFolders(parentId: String?): Flow<List<VaultFolder>> = MutableStateFlow(emptyList())
@@ -38,7 +40,7 @@ class VaultBrowserControllerTest {
         override fun observeTransferQueue(): Flow<List<TransferTask>> = MutableStateFlow(emptyList())
         override fun observeUsageSummary(timeframe: UsageTimeframe): Flow<UsageSummary> = error("unused")
         override fun observeConnectedDevices(): Flow<List<DeviceProfile>> = MutableStateFlow(emptyList())
-        override suspend fun getMainRootFolder(): CipherSiloResult<VaultFolder> = error("unused")
+        override suspend fun getMainRootFolder(): CipherSiloResult<VaultFolder> = CipherSiloResult.Success(mainRoot)
         override suspend fun createFolder(parentId: String, name: String): CipherSiloResult<VaultFolder> {
             lastCreated = name
             return CipherSiloResult.Success(VaultFolder("f-new", parentId, name, false, 1L, 1L, false, "d"))
@@ -69,6 +71,10 @@ class VaultBrowserControllerTest {
         override suspend fun cancelTransfer(taskId: String): CipherSiloResult<Unit> = error("unused")
         override suspend fun triggerSyncNow(): CipherSiloResult<Unit> = error("unused")
         override suspend fun rebuildLocalIndexFromBucket(): CipherSiloResult<Unit> = error("unused")
+        override suspend fun refreshVaultFromBucket(): CipherSiloResult<Unit> {
+            refreshCalls++
+            return CipherSiloResult.Success(Unit)
+        }
     }
 
     @Test
@@ -76,10 +82,29 @@ class VaultBrowserControllerTest {
         val base = VaultFile("1", "main-root", "a".repeat(32), "dek", "photo.jpg", "image/jpeg", 10L, 58L, 4194304, "0".repeat(64), 1L, 1L, false, "content://1", LocalPresenceState.LOCAL_AND_BACKED_UP, 1L)
         assertTrue(base.shouldShowOpenLocalButton())
         assertFalse(base.shouldShowDownloadButton())
+        assertEquals("Saved locally & on cloud", base.presenceLabel())
 
         val cloudOnly = base.copy(localUri = null, localPresenceState = LocalPresenceState.CLOUD_ONLY)
         assertFalse(cloudOnly.shouldShowOpenLocalButton())
         assertTrue(cloudOnly.shouldShowDownloadButton())
+        assertEquals("Cloud only", cloudOnly.presenceLabel())
+
+        val pending = base.copy(localPresenceState = LocalPresenceState.PENDING_UPLOAD)
+        assertEquals("Uploading / Pending", pending.presenceLabel())
+    }
+
+    @Test
+    fun ensureMainRootResolvedAndRefreshFromBucketWork() = runTest {
+        val repo = FakeVaultRepo()
+        val controller = VaultBrowserController(repo)
+
+        controller.ensureMainRootResolved()
+        assertEquals("persisted-root-id", controller.state.value.currentFolderId)
+        assertEquals("Main", controller.state.value.currentFolderName)
+
+        controller.refreshFromBucket()
+        assertEquals(1, repo.refreshCalls)
+        assertFalse(controller.state.value.isRefreshing)
     }
 
     @Test

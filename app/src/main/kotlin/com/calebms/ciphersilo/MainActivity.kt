@@ -8,15 +8,18 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.widget.Toast
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +42,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -69,10 +73,12 @@ import com.calebms.ciphersilo.ui.theme.CipherSiloTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private lateinit var container: AppContainer
     private val notificationsEnabledFlow = MutableStateFlow(false)
+    private var lastBackgroundedElapsedMs: Long = 0L
+    private var suppressNextAutoLock: Boolean = false
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -128,9 +134,39 @@ class MainActivity : ComponentActivity() {
                         }
 
                         is SessionState.Locked -> {
+                            LaunchedEffect(current, current.canUnlockWithBiometric) {
+                                if (current.canUnlockWithBiometric && canAuthenticateWithBiometrics()) {
+                                    authenticateWithBiometrics(
+                                        title = "Unlock CipherSilo",
+                                        subtitle = "Verify your identity to access your encrypted vault",
+                                        onSuccess = { container.unlockWithBiometricVerified() },
+                                        onFailure = { /* User may retry biometrics or use passphrase fallback. */ }
+                                    )
+                                }
+                            }
                             VaultLockedScreen(
                                 bucketSummary = "${current.bucketConfig.preset.displayName} • ${current.bucketConfig.bucketName} (${current.bucketConfig.region})",
+                                canUnlockWithBiometric = current.canUnlockWithBiometric,
+                                onTriggerBiometricUnlock = {
+                                    if (!canAuthenticateWithBiometrics()) {
+                                        Toast.makeText(
+                                            this@MainActivity,
+                                            "No fingerprint or screen lock enrolled. Unlock with your Vault Passphrase.",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    } else {
+                                        authenticateWithBiometrics(
+                                            title = "Unlock CipherSilo",
+                                            subtitle = "Verify your identity to access your encrypted vault",
+                                            onSuccess = { container.unlockWithBiometricVerified() },
+                                            onFailure = { msg ->
+                                                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                                            }
+                                        )
+                                    }
+                                },
                                 onUseSavedPassphrase = {
+                                    suppressNextAutoLock = true
                                     AndroidCredentialManagerBridge(this@MainActivity).getSavedPassphrase()?.passphrase
                                 },
                                 onUnlockWithPassphrase = { pass ->
@@ -151,7 +187,14 @@ class MainActivity : ComponentActivity() {
                             UnlockedAppShell(
                                 session = current,
                                 notificationsEnabled = notificationsEnabled,
-                                onConfigureNotifications = { handleConfigureNotifications() },
+                                onConfigureNotifications = {
+                                    suppressNextAutoLock = true
+                                    handleConfigureNotifications()
+                                },
+                                onRequestBiometricToggle = { requested, settingsController, scope ->
+                                    handleBiometricToggle(requested, settingsController, scope)
+                                },
+                                onBeforeExternalLaunch = { suppressNextAutoLock = true },
                                 onTakePersistableReadPermission = { uri ->
                                     runCatching {
                                         contentResolver.takePersistableUriPermission(
@@ -160,8 +203,12 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                 },
-                                onOpenLocalFile = { uriString -> openLocalFile(uriString) },
+                                onOpenLocalFile = { uriString ->
+                                    suppressNextAutoLock = true
+                                    openLocalFile(uriString)
+                                },
                                 onAddRootDownloadsRule = { rulesController, scope ->
+                                    suppressNextAutoLock = true
                                     handleAddRootDownloadsRule(rulesController, scope)
                                 }
                             )
@@ -172,9 +219,101 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        val elapsed = SystemClock.elapsedRealtime()
+        if (!suppressNextAutoLock &&
+            container.isBiometricLockEnabled() &&
+            lastBackgroundedElapsedMs > 0L &&
+            (elapsed - lastBackgroundedElapsedMs) >= BIOMETRIC_RESUME_GRACE_MS
+        ) {
+            container.lockForBiometricResume()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        suppressNextAutoLock = false
         refreshNotificationStatus()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        lastBackgroundedElapsedMs = SystemClock.elapsedRealtime()
+    }
+
+    private fun biometricAuthenticators(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        } else {
+            BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        }
+
+    private fun canAuthenticateWithBiometrics(): Boolean =
+        BiometricManager.from(this).canAuthenticate(biometricAuthenticators()) == BiometricManager.BIOMETRIC_SUCCESS
+
+    private fun authenticateWithBiometrics(
+        title: String,
+        subtitle: String,
+        onSuccess: () -> Unit,
+        onFailure: (String) -> Unit
+    ) {
+        val executor = ContextCompat.getMainExecutor(this)
+        val prompt = BiometricPrompt(
+            this,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    onSuccess()
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    if (errorCode != BiometricPrompt.ERROR_USER_CANCELED &&
+                        errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON &&
+                        errorCode != BiometricPrompt.ERROR_CANCELED
+                    ) {
+                        onFailure(errString.toString())
+                    }
+                }
+            }
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setAllowedAuthenticators(biometricAuthenticators())
+            .build()
+        prompt.authenticate(info)
+    }
+
+    private fun handleBiometricToggle(
+        requestedEnabled: Boolean,
+        settingsController: SettingsController,
+        scope: kotlinx.coroutines.CoroutineScope
+    ) {
+        if (!requestedEnabled) {
+            scope.launch { settingsController.toggleBiometricLock(false) }
+            return
+        }
+        if (!canAuthenticateWithBiometrics()) {
+            settingsController.reportStatus(
+                "No fingerprint or device screen lock is enrolled. Set up a screen lock in Android Settings first."
+            )
+            return
+        }
+        authenticateWithBiometrics(
+            title = "Enable Biometric App Lock",
+            subtitle = "Confirm your identity to lock CipherSilo automatically",
+            onSuccess = {
+                container.ensureMasterKeyCachedForBiometric()
+                scope.launch {
+                    settingsController.toggleBiometricLock(true)
+                    settingsController.reportStatus("Biometric App Lock enabled.")
+                }
+            },
+            onFailure = { msg ->
+                settingsController.reportStatus("Biometric lock not enabled: $msg")
+            }
+        )
     }
 
     private fun refreshNotificationStatus() {
@@ -288,6 +427,10 @@ class MainActivity : ComponentActivity() {
             )
         }
     }
+
+    companion object {
+        private const val BIOMETRIC_RESUME_GRACE_MS = 3_000L
+    }
 }
 
 @Composable
@@ -295,6 +438,8 @@ private fun UnlockedAppShell(
     session: SessionState.Unlocked,
     notificationsEnabled: Boolean,
     onConfigureNotifications: () -> Unit,
+    onRequestBiometricToggle: (Boolean, SettingsController, kotlinx.coroutines.CoroutineScope) -> Unit,
+    onBeforeExternalLaunch: () -> Unit,
     onTakePersistableReadPermission: (Uri) -> Unit,
     onOpenLocalFile: (String) -> Unit,
     onAddRootDownloadsRule: (RulesController, kotlinx.coroutines.CoroutineScope) -> Unit
@@ -377,7 +522,10 @@ private fun UnlockedAppShell(
             when (selectedTab) {
                 0 -> DashboardScreen(
                     controller = dashboardController,
-                    onRequestManualFilePicker = { manualFilesLauncher.launch(arrayOf("*/*")) }
+                    onRequestManualFilePicker = {
+                        onBeforeExternalLaunch()
+                        manualFilesLauncher.launch(arrayOf("*/*"))
+                    }
                 )
                 1 -> VaultScreen(
                     controller = vaultController,
@@ -385,13 +533,19 @@ private fun UnlockedAppShell(
                 )
                 2 -> BackupRulesScreen(
                     controller = rulesController,
-                    onPickSafFolder = { safTreeLauncher.launch(null) },
+                    onPickSafFolder = {
+                        onBeforeExternalLaunch()
+                        safTreeLauncher.launch(null)
+                    },
                     onAddRootDownloadsRule = { onAddRootDownloadsRule(rulesController, scope) }
                 )
                 3 -> SettingsScreen(
                     controller = settingsController,
                     notificationsEnabled = notificationsEnabled,
-                    onConfigureNotifications = onConfigureNotifications
+                    onConfigureNotifications = onConfigureNotifications,
+                    onRequestBiometricToggle = { requested ->
+                        onRequestBiometricToggle(requested, settingsController, scope)
+                    }
                 )
             }
         }
@@ -401,6 +555,8 @@ private fun UnlockedAppShell(
 @Composable
 private fun VaultLockedScreen(
     bucketSummary: String,
+    canUnlockWithBiometric: Boolean,
+    onTriggerBiometricUnlock: () -> Unit,
     onUseSavedPassphrase: suspend () -> String?,
     onUnlockWithPassphrase: suspend (String) -> CipherSiloResult<Unit>,
     onUnlockWithRecoveryKey: suspend (List<String>) -> CipherSiloResult<Unit>
@@ -438,6 +594,16 @@ private fun VaultLockedScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(12.dp)
                 )
+            }
+        }
+
+        if (canUnlockWithBiometric) {
+            Button(
+                onClick = onTriggerBiometricUnlock,
+                enabled = !isLoading,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Unlock with Biometrics")
             }
         }
 

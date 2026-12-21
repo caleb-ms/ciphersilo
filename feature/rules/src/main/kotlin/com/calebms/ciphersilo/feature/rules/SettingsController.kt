@@ -97,6 +97,10 @@ class SettingsController(
         _exportedReport.value = settingsGateway.exportRedactedUsageReport(summary)
     }
 
+    fun reportStatus(message: String) {
+        _statusMessage.value = message
+    }
+
     fun dismissStatus() {
         _statusMessage.value = null
     }
