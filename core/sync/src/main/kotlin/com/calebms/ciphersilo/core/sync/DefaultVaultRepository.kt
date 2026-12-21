@@ -1,0 +1,386 @@
+package com.calebms.ciphersilo.core.sync
+
+import com.calebms.ciphersilo.core.database.EncryptedPreferenceStore
+import com.calebms.ciphersilo.core.database.VaultLocalStore
+import com.calebms.ciphersilo.core.model.BackupRule
+import com.calebms.ciphersilo.core.model.CipherSiloError
+import com.calebms.ciphersilo.core.model.CipherSiloResult
+import com.calebms.ciphersilo.core.model.CryptoConstants
+import com.calebms.ciphersilo.core.model.CryptoEngine
+import com.calebms.ciphersilo.core.model.DeviceProfile
+import com.calebms.ciphersilo.core.model.FolderDeletionSummary
+import com.calebms.ciphersilo.core.model.MasterKey
+import com.calebms.ciphersilo.core.model.StorageProvider
+import com.calebms.ciphersilo.core.model.SyncState
+import com.calebms.ciphersilo.core.model.TransferDirection
+import com.calebms.ciphersilo.core.model.TransferStatus
+import com.calebms.ciphersilo.core.model.TransferTask
+import com.calebms.ciphersilo.core.model.UsageSummary
+import com.calebms.ciphersilo.core.model.UsageTimeframe
+import com.calebms.ciphersilo.core.model.VaultFile
+import com.calebms.ciphersilo.core.model.VaultFolder
+import com.calebms.ciphersilo.core.model.VaultRepository
+import kotlinx.coroutines.flow.Flow
+import java.io.ByteArrayInputStream
+import java.io.OutputStream
+import java.nio.charset.StandardCharsets
+import java.util.ArrayDeque
+import java.util.UUID
+
+/**
+ * Complete production implementation of [VaultRepository] backing the Dashboard, Vault Browser,
+ * Backup Rules, and Settings/Repair screens.
+ *
+ * Security & correctness invariants:
+ * - Folder rename and file move are strictly O(1) metadata edits (ZERO blob re-uploads).
+ * - Deleting a folder tombstones descendants and deletes ONLY unreferenced blobs.
+ * - `Main` root folder can NEVER be deleted.
+ * - Passphrase rotation re-wraps MK in `vault.json` only (ZERO blob re-encryption).
+ */
+class DefaultVaultRepository(
+    private val storage: StorageProvider,
+    private val crypto: CryptoEngine,
+    private val localStore: VaultLocalStore,
+    private val secretStore: EncryptedPreferenceStore,
+    private val localDeviceId: String,
+    private val backupPipeline: BackupPipelineEngine,
+    private val masterKeyProvider: () -> MasterKey?,
+    private val clockEpochMs: () -> Long = System::currentTimeMillis
+) : VaultRepository {
+
+    private val journalEngine = JournalSyncEngine(
+        storage = storage,
+        crypto = crypto,
+        localStore = localStore,
+        localDeviceId = localDeviceId,
+        clockEpochMs = clockEpochMs
+    )
+
+    override fun observeSyncState(): Flow<SyncState> = backupPipeline.syncState
+
+    override fun observeFolders(parentId: String?): Flow<List<VaultFolder>> =
+        localStore.observeActiveFolders(parentId)
+
+    override fun observeFiles(folderId: String): Flow<List<VaultFile>> =
+        localStore.observeActiveFiles(folderId)
+
+    override fun observeBackupRules(): Flow<List<BackupRule>> =
+        localStore.observeBackupRules()
+
+    override fun observeTransferQueue(): Flow<List<TransferTask>> =
+        localStore.observeTransferQueue()
+
+    override fun observeUsageSummary(timeframe: UsageTimeframe): Flow<UsageSummary> =
+        localStore.observeUsageSummary(timeframe, clockEpochMs())
+
+    override fun observeConnectedDevices(): Flow<List<DeviceProfile>> =
+        localStore.observeDeviceProfiles()
+
+    override suspend fun getMainRootFolder(): CipherSiloResult<VaultFolder> =
+        localStore.getMainRootFolder()?.let { CipherSiloResult.Success(it) }
+            ?: CipherSiloResult.Failure(CipherSiloError.VaultError.FolderNotFound(VaultBootstrapper.MAIN_ROOT_FOLDER_ID))
+
+    override suspend fun createFolder(parentId: String, name: String): CipherSiloResult<VaultFolder> {
+        val mk = requireMasterKey() ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) {
+            return CipherSiloResult.Failure(CipherSiloError.VaultError.FolderNotFound("Folder name cannot be blank"))
+        }
+        val parent = localStore.getFolderById(parentId)
+        if (parent == null || parent.isDeleted) {
+            return CipherSiloResult.Failure(CipherSiloError.VaultError.FolderNotFound(parentId))
+        }
+        val now = clockEpochMs()
+        val folder = VaultFolder(
+            folderId = UUID.randomUUID().toString(),
+            parentId = parentId,
+            name = trimmed,
+            isMainRoot = false,
+            createdAtEpochMs = now,
+            updatedAtEpochMs = now,
+            isDeleted = false,
+            modifiedByDeviceId = localDeviceId
+        )
+        journalEngine.recordLocalFolderMutation(folder)
+        return when (val flush = journalEngine.flushPendingJournal(mk)) {
+            is CipherSiloResult.Success -> CipherSiloResult.Success(folder)
+            is CipherSiloResult.Failure -> flush
+        }
+    }
+
+    override suspend fun renameFolder(folderId: String, newName: String): CipherSiloResult<VaultFolder> {
+        val mk = requireMasterKey() ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) {
+            return CipherSiloResult.Failure(CipherSiloError.VaultError.FolderNotFound("Folder name cannot be blank"))
+        }
+        val existing = localStore.getFolderById(folderId)
+        if (existing == null || existing.isDeleted) {
+            return CipherSiloResult.Failure(CipherSiloError.VaultError.FolderNotFound(folderId))
+        }
+        val updated = existing.copy(
+            name = trimmed,
+            updatedAtEpochMs = clockEpochMs(),
+            modifiedByDeviceId = localDeviceId
+        )
+        // Strictly O(1) metadata edit — zero blob re-uploads!
+        journalEngine.recordLocalFolderMutation(updated)
+        return when (val flush = journalEngine.flushPendingJournal(mk)) {
+            is CipherSiloResult.Success -> CipherSiloResult.Success(updated)
+            is CipherSiloResult.Failure -> flush
+        }
+    }
+
+    override suspend fun summarizeFolderDeletion(folderId: String): CipherSiloResult<FolderDeletionSummary> {
+        val target = localStore.getFolderById(folderId)
+            ?: return CipherSiloResult.Failure(CipherSiloError.VaultError.FolderNotFound(folderId))
+        if (target.isDeleted) {
+            return CipherSiloResult.Failure(CipherSiloError.VaultError.FolderNotFound(folderId))
+        }
+        if (target.isMainRoot) {
+            return CipherSiloResult.Failure(CipherSiloError.VaultError.CannotDeleteMainRoot)
+        }
+
+        val (descendantFolders, descendantFiles) = collectSubtree(folderId)
+        return CipherSiloResult.Success(
+            FolderDeletionSummary(
+                folderId = target.folderId,
+                folderName = target.name,
+                nestedFolderCount = descendantFolders.size - 1,
+                fileCount = descendantFiles.size,
+                totalPlainSizeBytes = descendantFiles.sumOf { it.plainSizeBytes }
+            )
+        )
+    }
+
+    override suspend fun deleteFolder(folderId: String): CipherSiloResult<Unit> {
+        val mk = requireMasterKey() ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+        val target = localStore.getFolderById(folderId)
+            ?: return CipherSiloResult.Failure(CipherSiloError.VaultError.FolderNotFound(folderId))
+        if (target.isMainRoot) {
+            return CipherSiloResult.Failure(CipherSiloError.VaultError.CannotDeleteMainRoot)
+        }
+
+        val (subtreeFolders, subtreeFiles) = collectSubtree(folderId)
+        val now = clockEpochMs()
+        val candidateBlobIds = subtreeFiles.map { it.blobId }.toSet()
+
+        for (file in subtreeFiles) {
+            journalEngine.recordLocalFileMutation(file.copy(isDeleted = true, updatedAtEpochMs = now))
+        }
+        for (folder in subtreeFolders) {
+            journalEngine.recordLocalFolderMutation(
+                folder.copy(isDeleted = true, updatedAtEpochMs = now, modifiedByDeviceId = localDeviceId)
+            )
+        }
+
+        when (val flush = journalEngine.flushPendingJournal(mk)) {
+            is CipherSiloResult.Success -> Unit
+            is CipherSiloResult.Failure -> return flush
+        }
+
+        return deleteUnreferencedBlobs(candidateBlobIds)
+    }
+
+    override suspend fun moveFiles(fileIds: List<String>, targetFolderId: String): CipherSiloResult<Unit> {
+        val mk = requireMasterKey() ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+        val target = localStore.getFolderById(targetFolderId)
+        if (target == null || target.isDeleted) {
+            return CipherSiloResult.Failure(CipherSiloError.VaultError.FolderNotFound(targetFolderId))
+        }
+        val now = clockEpochMs()
+        for (fileId in fileIds) {
+            val rec = localStore.getFileRecordById(fileId) ?: continue
+            if (rec.file.isDeleted) continue
+            journalEngine.recordLocalFileMutation(rec.file.copy(folderId = targetFolderId, updatedAtEpochMs = now))
+        }
+        return when (val flush = journalEngine.flushPendingJournal(mk)) {
+            is CipherSiloResult.Success -> CipherSiloResult.Success(Unit)
+            is CipherSiloResult.Failure -> flush
+        }
+    }
+
+    override suspend fun deleteFiles(fileIds: List<String>): CipherSiloResult<Unit> {
+        val mk = requireMasterKey() ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+        val now = clockEpochMs()
+        val candidateBlobIds = mutableSetOf<String>()
+        for (fileId in fileIds) {
+            val rec = localStore.getFileRecordById(fileId) ?: continue
+            if (rec.file.isDeleted) continue
+            candidateBlobIds.add(rec.file.blobId)
+            journalEngine.recordLocalFileMutation(rec.file.copy(isDeleted = true, updatedAtEpochMs = now))
+        }
+        when (val flush = journalEngine.flushPendingJournal(mk)) {
+            is CipherSiloResult.Success -> Unit
+            is CipherSiloResult.Failure -> return flush
+        }
+        return deleteUnreferencedBlobs(candidateBlobIds)
+    }
+
+    /** Streams and decrypts a cloud blob directly into [destination] without buffering whole files in RAM. */
+    suspend fun downloadAndDecryptFile(fileId: String, destination: OutputStream): CipherSiloResult<Long> {
+        val mk = requireMasterKey() ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+        val file = localStore.getFileRecordById(fileId)?.file
+            ?: return CipherSiloResult.Failure(CipherSiloError.VaultError.FileNotFound(fileId))
+        if (file.isDeleted) {
+            return CipherSiloResult.Failure(CipherSiloError.VaultError.FileNotFound(fileId))
+        }
+
+        val dek = when (val unwrapped = crypto.unwrapFileDek(mk, file.fileId, file.blobId, file.encryptedDekBase64)) {
+            is CipherSiloResult.Success -> unwrapped.value
+            is CipherSiloResult.Failure -> return unwrapped
+        }
+        return dek.use { fileDek ->
+            val stream = when (val get = storage.getObject(CryptoConstants.blobObjectKey(file.blobId))) {
+                is CipherSiloResult.Success -> get.value
+                is CipherSiloResult.Failure -> return get
+            }
+            stream.use { input ->
+                crypto.decryptBlobStream(file.blobId, fileDek, input, destination)
+            }
+        }
+    }
+
+    /** Rotates vault passphrase by re-wrapping MK in `vault.json` only (zero blob re-encryption). */
+    suspend fun rotatePassphrase(newPassphrase: CharArray): CipherSiloResult<Unit> {
+        val mk = requireMasterKey() ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+        val existingJson = when (val get = storage.getObject(CryptoConstants.VAULT_METADATA_KEY)) {
+            is CipherSiloResult.Success -> get.value.use { it.readBytes().toString(StandardCharsets.UTF_8) }
+            is CipherSiloResult.Failure -> return get
+        }
+        val rotatedJson = when (val rot = crypto.rotatePassphrase(existingJson, mk, newPassphrase)) {
+            is CipherSiloResult.Success -> rot.value
+            is CipherSiloResult.Failure -> return rot
+        }
+        val bytes = rotatedJson.toByteArray(StandardCharsets.UTF_8)
+        return when (val put = storage.putObject(
+            key = CryptoConstants.VAULT_METADATA_KEY,
+            contentLength = bytes.size.toLong(),
+            contentType = "application/json"
+        ) { ByteArrayInputStream(bytes) }) {
+            is CipherSiloResult.Success -> CipherSiloResult.Success(Unit)
+            is CipherSiloResult.Failure -> put
+        }
+    }
+
+    override suspend fun upsertBackupRule(rule: BackupRule): CipherSiloResult<Unit> {
+        localStore.upsertBackupRule(rule)
+        return CipherSiloResult.Success(Unit)
+    }
+
+    override suspend fun deleteBackupRule(ruleId: String): CipherSiloResult<Unit> {
+        localStore.deleteBackupRule(ruleId)
+        return CipherSiloResult.Success(Unit)
+    }
+
+    override suspend fun enqueueManualUploads(
+        localUris: List<String>,
+        targetFolderId: String
+    ): CipherSiloResult<List<TransferTask>> {
+        val now = clockEpochMs()
+        val tasks = localUris.map { uri ->
+            TransferTask(
+                taskId = UUID.randomUUID().toString(),
+                direction = TransferDirection.UPLOAD,
+                fileId = null,
+                localUri = uri,
+                targetFolderId = targetFolderId,
+                status = TransferStatus.QUEUED,
+                bytesTransferred = 0L,
+                totalBytes = 0L,
+                retryCount = 0,
+                createdAtEpochMs = now
+            ).also { localStore.upsertTransferTask(it) }
+        }
+        return CipherSiloResult.Success(tasks)
+    }
+
+    override suspend fun enqueueDownloads(fileIds: List<String>): CipherSiloResult<List<TransferTask>> {
+        val now = clockEpochMs()
+        val tasks = mutableListOf<TransferTask>()
+        for (fileId in fileIds) {
+            val file = localStore.getFileRecordById(fileId)?.file ?: continue
+            val task = TransferTask(
+                taskId = UUID.randomUUID().toString(),
+                direction = TransferDirection.DOWNLOAD,
+                fileId = fileId,
+                localUri = "",
+                targetFolderId = file.folderId,
+                status = TransferStatus.QUEUED,
+                bytesTransferred = 0L,
+                totalBytes = file.plainSizeBytes,
+                retryCount = 0,
+                createdAtEpochMs = now
+            )
+            localStore.upsertTransferTask(task)
+            tasks.add(task)
+        }
+        return CipherSiloResult.Success(tasks)
+    }
+
+    override suspend fun pauseTransfer(taskId: String): CipherSiloResult<Unit> {
+        val task = localStore.getTransferTask(taskId) ?: return CipherSiloResult.Success(Unit)
+        localStore.upsertTransferTask(task.copy(status = TransferStatus.PAUSED))
+        return CipherSiloResult.Success(Unit)
+    }
+
+    override suspend fun cancelTransfer(taskId: String): CipherSiloResult<Unit> {
+        val task = localStore.getTransferTask(taskId) ?: return CipherSiloResult.Success(Unit)
+        localStore.upsertTransferTask(task.copy(status = TransferStatus.CANCELLED))
+        return CipherSiloResult.Success(Unit)
+    }
+
+    override suspend fun triggerSyncNow(): CipherSiloResult<Unit> {
+        val mk = requireMasterKey() ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+        return when (val res = backupPipeline.runBackupCycle(mk, secretStore.loadSyncPreferences())) {
+            is CipherSiloResult.Success -> CipherSiloResult.Success(Unit)
+            is CipherSiloResult.Failure -> res
+        }
+    }
+
+    override suspend fun rebuildLocalIndexFromBucket(): CipherSiloResult<Unit> {
+        val mk = requireMasterKey() ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+        return when (val res = journalEngine.rebuildLocalIndexFromBucket(mk)) {
+            is CipherSiloResult.Success -> CipherSiloResult.Success(Unit)
+            is CipherSiloResult.Failure -> res
+        }
+    }
+
+    private suspend fun collectSubtree(rootFolderId: String): Pair<List<VaultFolder>, List<VaultFile>> {
+        val allFolders = localStore.getAllFoldersIncludingDeleted().filter { !it.isDeleted }
+        val allFiles = localStore.getAllFileRecordsIncludingDeleted().map { it.file }.filter { !it.isDeleted }
+        val childrenByParent = allFolders.groupBy { it.parentId }
+
+        val collectedFolders = mutableListOf<VaultFolder>()
+        val queue = ArrayDeque<String>()
+        queue.add(rootFolderId)
+        val folderById = allFolders.associateBy { it.folderId }
+
+        while (queue.isNotEmpty()) {
+            val id = queue.removeFirst()
+            val folder = folderById[id] ?: continue
+            collectedFolders.add(folder)
+            childrenByParent[id].orEmpty().forEach { child -> queue.add(child.folderId) }
+        }
+
+        val folderIdSet = collectedFolders.map { it.folderId }.toSet()
+        val collectedFiles = allFiles.filter { it.folderId in folderIdSet }
+        return collectedFolders to collectedFiles
+    }
+
+    private suspend fun deleteUnreferencedBlobs(candidateBlobIds: Set<String>): CipherSiloResult<Unit> {
+        val keysToDelete = mutableListOf<String>()
+        for (blobId in candidateBlobIds) {
+            if (localStore.countActiveReferencesToBlob(blobId) == 0) {
+                keysToDelete.add(CryptoConstants.blobObjectKey(blobId))
+            }
+        }
+        if (keysToDelete.isEmpty()) return CipherSiloResult.Success(Unit)
+        return when (val del = storage.deleteObjects(keysToDelete)) {
+            is CipherSiloResult.Success -> CipherSiloResult.Success(Unit)
+            is CipherSiloResult.Failure -> del
+        }
+    }
+
+    private fun requireMasterKey(): MasterKey? = masterKeyProvider()
+}
