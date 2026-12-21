@@ -1,0 +1,355 @@
+package com.calebms.ciphersilo
+
+import android.content.Context
+import android.os.Build
+import androidx.work.WorkManager
+import com.calebms.ciphersilo.core.crypto.CipherSiloCryptoEngine
+import com.calebms.ciphersilo.core.database.AndroidKeystoreAesGcmCipher
+import com.calebms.ciphersilo.core.database.CipherSiloDatabase
+import com.calebms.ciphersilo.core.database.EncryptedPreferenceStore
+import com.calebms.ciphersilo.core.database.RoomVaultLocalStore
+import com.calebms.ciphersilo.core.model.BackupRule
+import com.calebms.ciphersilo.core.model.BucketConfig
+import com.calebms.ciphersilo.core.model.CipherSiloError
+import com.calebms.ciphersilo.core.model.CipherSiloResult
+import com.calebms.ciphersilo.core.model.ConnectionProbeResult
+import com.calebms.ciphersilo.core.model.MasterKey
+import com.calebms.ciphersilo.core.model.PassphraseStrength
+import com.calebms.ciphersilo.core.model.StorageProvider
+import com.calebms.ciphersilo.core.model.SyncPreferences
+import com.calebms.ciphersilo.core.model.UsageSummary
+import com.calebms.ciphersilo.core.storage.OkHttpS3StorageProvider
+import com.calebms.ciphersilo.core.sync.AndroidMediaStoreScanner
+import com.calebms.ciphersilo.core.sync.BackupPipelineEngine
+import com.calebms.ciphersilo.core.sync.BackupWorkScheduler
+import com.calebms.ciphersilo.core.sync.BackupWorkerRegistry
+import com.calebms.ciphersilo.core.sync.DefaultVaultRepository
+import com.calebms.ciphersilo.core.sync.VaultBootstrapper
+import com.calebms.ciphersilo.feature.onboarding.OnboardingGateway
+import com.calebms.ciphersilo.feature.rules.SettingsGateway
+import com.calebms.ciphersilo.feature.rules.SyncPreferencesGateway
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.io.File
+
+sealed interface SessionState {
+    data object NeedsOnboarding : SessionState
+
+    data class Locked(
+        val bucketConfig: BucketConfig
+    ) : SessionState
+
+    data class Unlocked(
+        val bucketConfig: BucketConfig,
+        val repository: DefaultVaultRepository,
+        val prefsGateway: SyncPreferencesGateway,
+        val settingsGateway: SettingsGateway
+    ) : SessionState
+}
+
+/**
+ * Production dependency container for `:app`.
+ *
+ * Security invariants:
+ * - Zero logging of passphrases, BIP39 recovery words, API keys, or decrypted filenames.
+ * - Never keeps `MasterKey` cached when biometric lock is enabled or after manual lock.
+ * - `OnboardingFlow` remains mounted after vault creation/unlock until `completeOnboarding(...)`
+ *   so the user always completes the 24-word BIP39 display & verification steps.
+ */
+class AppContainer(context: Context) {
+    private val appContext = context.applicationContext
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val database = CipherSiloDatabase.create(appContext)
+    val localStore = RoomVaultLocalStore(database)
+    val secretStore = EncryptedPreferenceStore(
+        storageFile = File(appContext.filesDir, "ciphersilo_secrets.enc"),
+        cipher = AndroidKeystoreAesGcmCipher()
+    )
+    private val crypto = CipherSiloCryptoEngine.android()
+    private val mediaScanner = AndroidMediaStoreScanner(appContext)
+    private val workScheduler = BackupWorkScheduler(WorkManager.getInstance(appContext))
+
+    private val prefsFlow = MutableStateFlow(secretStore.loadSyncPreferences())
+
+    @Volatile
+    private var activeMasterKey: MasterKey? = null
+
+    @Volatile
+    private var pendingConfig: BucketConfig? = null
+
+    @Volatile
+    private var pendingMasterKey: MasterKey? = null
+
+    private val _sessionState = MutableStateFlow<SessionState>(determineInitialSessionState())
+    val sessionState: StateFlow<SessionState> = _sessionState.asStateFlow()
+
+    val onboardingGateway: OnboardingGateway = object : OnboardingGateway {
+        override fun evaluatePassphraseStrength(passphrase: CharArray): PassphraseStrength =
+            crypto.evaluatePassphraseStrength(passphrase)
+
+        override fun validateRecoveryMnemonic(words: List<String>): Boolean =
+            crypto.validateRecoveryMnemonic(words)
+
+        override suspend fun probeBucket(config: BucketConfig): CipherSiloResult<ConnectionProbeResult> =
+            bootstrapperFor(config).probeBucket()
+
+        override suspend fun initializeNewVault(
+            config: BucketConfig,
+            passphrase: CharArray,
+            defaultBackupRules: List<BackupRule>,
+            syncPreferences: SyncPreferences
+        ): CipherSiloResult<List<String>> {
+            return when (
+                val res = bootstrapperFor(config).initializeNewVault(
+                    config = config,
+                    passphrase = passphrase,
+                    deviceFriendlyName = deviceFriendlyName(),
+                    initialBackupRules = defaultBackupRules,
+                    syncPreferences = syncPreferences
+                )
+            ) {
+                is CipherSiloResult.Success -> {
+                    prefsFlow.value = syncPreferences
+                    replacePendingSession(config, res.value.masterKey)
+                    CipherSiloResult.Success(res.value.recoveryMnemonicWords)
+                }
+                is CipherSiloResult.Failure -> res
+            }
+        }
+
+        override suspend fun unlockWithPassphrase(
+            config: BucketConfig,
+            passphrase: CharArray
+        ): CipherSiloResult<Int> {
+            return when (
+                val res = bootstrapperFor(config).unlockWithPassphrase(
+                    config = config,
+                    passphrase = passphrase,
+                    deviceFriendlyName = deviceFriendlyName()
+                )
+            ) {
+                is CipherSiloResult.Success -> {
+                    replacePendingSession(config, res.value.masterKey)
+                    CipherSiloResult.Success(countActiveLocalFiles())
+                }
+                is CipherSiloResult.Failure -> res
+            }
+        }
+
+        override suspend fun unlockWithRecoveryKey(
+            config: BucketConfig,
+            mnemonicWords: List<String>
+        ): CipherSiloResult<Int> {
+            return when (
+                val res = bootstrapperFor(config).unlockWithRecoveryKey(
+                    config = config,
+                    mnemonicWords = mnemonicWords,
+                    deviceFriendlyName = deviceFriendlyName()
+                )
+            ) {
+                is CipherSiloResult.Success -> {
+                    replacePendingSession(config, res.value.masterKey)
+                    CipherSiloResult.Success(countActiveLocalFiles())
+                }
+                is CipherSiloResult.Failure -> res
+            }
+        }
+    }
+
+    fun completeOnboarding(triggerInitialSync: Boolean) {
+        val config = pendingConfig ?: secretStore.loadBucketConfig()
+        val mk = pendingMasterKey ?: secretStore.loadCachedMasterKey()
+        pendingConfig = null
+        pendingMasterKey = null
+        if (config == null || mk == null) {
+            _sessionState.value = SessionState.NeedsOnboarding
+            return
+        }
+        val prefs = secretStore.loadSyncPreferences()
+        prefsFlow.value = prefs
+        activateUnlockedSession(config, mk)
+        workScheduler.applySchedule(prefs)
+        if (triggerInitialSync) {
+            workScheduler.enqueueImmediateSync(prefs)
+        }
+    }
+
+    suspend fun unlockLockedVaultWithPassphrase(passphrase: CharArray): CipherSiloResult<Unit> {
+        val config = currentLockedConfig()
+            ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+        return when (
+            val res = bootstrapperFor(config).unlockWithPassphrase(
+                config = config,
+                passphrase = passphrase,
+                deviceFriendlyName = deviceFriendlyName()
+            )
+        ) {
+            is CipherSiloResult.Success -> {
+                val prefs = secretStore.loadSyncPreferences()
+                prefsFlow.value = prefs
+                activateUnlockedSession(config, res.value.masterKey)
+                workScheduler.applySchedule(prefs)
+                CipherSiloResult.Success(Unit)
+            }
+            is CipherSiloResult.Failure -> res
+        }
+    }
+
+    suspend fun unlockLockedVaultWithRecoveryKey(words: List<String>): CipherSiloResult<Unit> {
+        if (!crypto.validateRecoveryMnemonic(words)) {
+            return CipherSiloResult.Failure(CipherSiloError.CryptoError.InvalidMnemonic)
+        }
+        val config = currentLockedConfig()
+            ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+        return when (
+            val res = bootstrapperFor(config).unlockWithRecoveryKey(
+                config = config,
+                mnemonicWords = words,
+                deviceFriendlyName = deviceFriendlyName()
+            )
+        ) {
+            is CipherSiloResult.Success -> {
+                val prefs = secretStore.loadSyncPreferences()
+                prefsFlow.value = prefs
+                activateUnlockedSession(config, res.value.masterKey)
+                workScheduler.applySchedule(prefs)
+                CipherSiloResult.Success(Unit)
+            }
+            is CipherSiloResult.Failure -> res
+        }
+    }
+
+    private fun determineInitialSessionState(): SessionState {
+        val config = secretStore.loadBucketConfig() ?: return SessionState.NeedsOnboarding
+        val prefs = secretStore.loadSyncPreferences()
+        val cachedMk = secretStore.loadCachedMasterKey()
+        return if (cachedMk != null && !prefs.biometricLockEnabled) {
+            buildUnlockedSession(config, cachedMk).also {
+                workScheduler.applySchedule(prefs)
+            }
+        } else {
+            cachedMk?.close()
+            SessionState.Locked(config)
+        }
+    }
+
+    private fun activateUnlockedSession(config: BucketConfig, masterKey: MasterKey) {
+        _sessionState.value = buildUnlockedSession(config, masterKey)
+    }
+
+    private fun buildUnlockedSession(config: BucketConfig, masterKey: MasterKey): SessionState.Unlocked {
+        activeMasterKey?.takeIf { it !== masterKey }?.close()
+        activeMasterKey = masterKey
+
+        val deviceId = secretStore.getOrCreateDeviceId()
+        val storage = storageProviderFor(config)
+        val backupPipeline = BackupPipelineEngine(
+            storage = storage,
+            crypto = crypto,
+            localStore = localStore,
+            mediaSource = mediaScanner,
+            localDeviceId = deviceId,
+            deviceFriendlyName = deviceFriendlyName(),
+            appVersion = BuildConfig.VERSION_NAME
+        )
+        val repository = DefaultVaultRepository(
+            storage = storage,
+            crypto = crypto,
+            localStore = localStore,
+            secretStore = secretStore,
+            localDeviceId = deviceId,
+            backupPipeline = backupPipeline,
+            masterKeyProvider = { activeMasterKey }
+        )
+        BackupWorkerRegistry.runner = {
+            val mk = activeMasterKey
+            if (mk == null) {
+                CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+            } else {
+                backupPipeline.runBackupCycle(mk, secretStore.loadSyncPreferences())
+            }
+        }
+
+        val prefsGateway = object : SyncPreferencesGateway {
+            override fun observePreferences(): Flow<SyncPreferences> = prefsFlow.asStateFlow()
+
+            override suspend fun updatePreferences(prefs: SyncPreferences) {
+                secretStore.saveSyncPreferences(prefs)
+                prefsFlow.value = prefs
+                workScheduler.applySchedule(prefs)
+            }
+        }
+
+        val settingsGateway = object : SettingsGateway {
+            override fun bucketSummary(): String =
+                "${config.preset.displayName} • ${config.bucketName} (${config.region})"
+
+            override suspend fun changePassphrase(newPassphrase: CharArray): CipherSiloResult<Unit> =
+                repository.rotatePassphrase(newPassphrase)
+
+            override suspend fun lockVaultNow() {
+                BackupWorkerRegistry.runner = null
+                secretStore.clearCachedMasterKey()
+                activeMasterKey?.close()
+                activeMasterKey = null
+                _sessionState.value = SessionState.Locked(config)
+            }
+
+            override fun exportRedactedUsageReport(summary: UsageSummary): String =
+                formatRedactedUsageReport(
+                    summary = summary,
+                    flavor = BuildConfig.DISTRIBUTION_FLAVOR,
+                    versionName = BuildConfig.VERSION_NAME
+                )
+        }
+
+        return SessionState.Unlocked(
+            bucketConfig = config,
+            repository = repository,
+            prefsGateway = prefsGateway,
+            settingsGateway = settingsGateway
+        )
+    }
+
+    private fun bootstrapperFor(config: BucketConfig): VaultBootstrapper = VaultBootstrapper(
+        storage = storageProviderFor(config),
+        crypto = crypto,
+        localStore = localStore,
+        secretStore = secretStore,
+        appVersion = BuildConfig.VERSION_NAME
+    )
+
+    private fun storageProviderFor(config: BucketConfig): StorageProvider = OkHttpS3StorageProvider(
+        config = config,
+        onUsageEvent = { event ->
+            appScope.launch {
+                localStore.appendUsageEvent(event)
+            }
+        }
+    )
+
+    private fun replacePendingSession(config: BucketConfig, masterKey: MasterKey) {
+        pendingMasterKey?.takeIf { it !== masterKey }?.close()
+        pendingConfig = config
+        pendingMasterKey = masterKey
+    }
+
+    private fun currentLockedConfig(): BucketConfig? = when (val state = _sessionState.value) {
+        is SessionState.Locked -> state.bucketConfig
+        is SessionState.Unlocked -> state.bucketConfig
+        SessionState.NeedsOnboarding -> secretStore.loadBucketConfig()
+    }
+
+    private suspend fun countActiveLocalFiles(): Int =
+        localStore.getAllFileRecordsIncludingDeleted().count { !it.file.isDeleted }
+
+    private fun deviceFriendlyName(): String =
+        "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Android Device" }
+}

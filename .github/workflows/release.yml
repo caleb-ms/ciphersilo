@@ -1,0 +1,115 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install native libsodium for JVM crypto tests
+        run: sudo apt-get update && sudo apt-get install -y libsodium-dev
+
+      - name: Start local MinIO container for storage integration tests
+        run: |
+          docker run -d --name ciphersilo-minio \
+            -p 9000:9000 \
+            --tmpfs /data:rw,mode=1777 \
+            -e MINIO_ROOT_USER=minioadmin \
+            -e MINIO_ROOT_PASSWORD=minioadmin \
+            cgr.dev/chainguard/minio:latest server /data
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:9000/minio/health/live; then
+              echo "MinIO is ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "MinIO failed to start" >&2
+          exit 1
+
+      - name: Run unit tests and MinIO integration tests
+        env:
+          CIPHERSILO_REQUIRE_MINIO: "true"
+        run: ./gradlew test testDebugUnitTest --no-daemon
+
+      - name: Stop MinIO container
+        if: always()
+        run: docker rm -f ciphersilo-minio || true
+
+      - name: Decode optional release signing keystore
+        env:
+          FOSS_KEYSTORE_BASE64: ${{ secrets.FOSS_KEYSTORE_BASE64 }}
+          FOSS_KEYSTORE_PASSWORD: ${{ secrets.FOSS_KEYSTORE_PASSWORD }}
+          FOSS_KEY_ALIAS: ${{ secrets.FOSS_KEY_ALIAS }}
+          FOSS_KEY_PASSWORD: ${{ secrets.FOSS_KEY_PASSWORD }}
+        run: |
+          if [ -n "$FOSS_KEYSTORE_BASE64" ]; then
+            printf '%s' "$FOSS_KEYSTORE_BASE64" | base64 -d > /tmp/ciphersilo-release.keystore
+            echo "RELEASE_KEYSTORE_PATH=/tmp/ciphersilo-release.keystore" >> "$GITHUB_ENV"
+            echo "RELEASE_KEYSTORE_PASSWORD=$FOSS_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_ALIAS=$FOSS_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_PASSWORD=$FOSS_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "Release signing configured."
+          else
+            echo "No FOSS_KEYSTORE_BASE64 secret set; building unsigned release artifacts."
+          fi
+
+      - name: Build FOSS release APK and Play release AAB
+        run: ./gradlew assembleFossRelease bundlePlayRelease --no-daemon
+
+      - name: Verify Play release manifest excludes MANAGE_EXTERNAL_STORAGE
+        run: |
+          MANIFEST="app/build/intermediates/merged_manifests/playRelease/processPlayReleaseManifest/AndroidManifest.xml"
+          test -f "$MANIFEST"
+          grep -q 'android:allowBackup="false"' "$MANIFEST"
+          if grep -q 'MANAGE_EXTERNAL_STORAGE' "$MANIFEST"; then
+            echo "ERROR: playRelease manifest must not declare MANAGE_EXTERNAL_STORAGE" >&2
+            exit 1
+          fi
+          echo "Verified playRelease manifest compliance."
+
+      - name: Package artifacts and compute SHA-256 checksums
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/foss/release/*.apk dist/
+          cp app/build/outputs/bundle/playRelease/*.aab dist/
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+          ls -lh dist
+
+      - name: Clean up decoded keystore
+        if: always()
+        run: rm -f /tmp/ciphersilo-release.keystore
+
+      - name: Upload Play Store AAB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ciphersilo-play-aab
+          path: dist/*.aab
+
+      - name: Publish FOSS APK GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.apk
+            dist/SHA256SUMS.txt

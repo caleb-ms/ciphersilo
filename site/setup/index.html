@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Provider Setup Guides — CipherSilo</title>
+  <meta name="description" content="Configure Cloudflare R2, AWS S3, Backblaze B2, or MinIO for CipherSilo." />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -20,6 +21,15 @@
   <main>
     <h1>Bucket Setup Guides</h1>
     <p class="subtitle">Always create a <strong>private</strong> bucket with <strong>bucket-scoped</strong> API keys.</p>
+
+    <section class="card callout">
+      <h2>Universal S3 Compatibility</h2>
+      <p>
+        CipherSilo is engineered to work cleanly across Cloudflare R2, AWS S3, Backblaze B2, and MinIO:
+        its lock-free journal sync sends <strong>zero conditional writes</strong> (<code>If-Match</code> /
+        <code>If-None-Match</code>), and ranged reads keep HTTP <code>Range</code> unsigned in SigV4.
+      </p>
+    </section>
 
     <section class="card">
       <h2>Cloudflare R2</h2>
@@ -55,6 +65,11 @@
         <li>Set region (default <code>us-east-1</code>) and toggle Path-style or Virtual-hosted addressing as needed.</li>
       </ol>
     </section>
+
+    <p>
+      Next: review the <a href="/crypto/">cryptographic spec</a> or grab the latest APK from
+      <a href="https://github.com/caleb-ms/ciphersilo/releases">GitHub Releases</a>.
+    </p>
   </main>
 
   <footer>

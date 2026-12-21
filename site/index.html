@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>CipherSilo — Zero-Server Encrypted Android Backup</title>
+  <meta name="description" content="Open-source, zero-server, client-side encrypted Android backup app for Cloudflare R2, AWS S3, Backblaze B2, and MinIO." />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -24,6 +25,11 @@
       device and uploads opaque blobs straight to your own S3-compatible bucket.
     </p>
 
+    <div class="cta-row">
+      <a class="btn btn-primary" href="https://github.com/caleb-ms/ciphersilo/releases">Download FOSS APK</a>
+      <a class="btn btn-secondary" href="/setup/">Bucket Setup Guide</a>
+    </div>
+
     <div class="grid">
       <section class="card">
         <h2>Zero Developer Servers</h2>
@@ -40,12 +46,29 @@
     </div>
 
     <section class="card">
+      <h2>Choose Your Build</h2>
+      <div class="grid">
+        <div>
+          <span class="badge">Google Play Flavor</span>
+          <h3><code>play</code></h3>
+          <p>Uses MediaStore &amp; Storage Access Framework (SAF). Strictly omits <code>MANAGE_EXTERNAL_STORAGE</code> for Play Store compliance.</p>
+        </div>
+        <div>
+          <span class="badge">FOSS Flavor</span>
+          <h3><code>foss</code></h3>
+          <p>100% Play-Services-free APK distributed via <a href="https://github.com/caleb-ms/ciphersilo/releases">GitHub Releases</a> with SHA-256 checksums and optional full-filesystem backup (e.g., <code>Downloads/</code>).</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
       <h2>Architecture &amp; Links</h2>
       <ul>
         <li><a href="/setup/">Provider setup guides</a> (R2, AWS S3, Backblaze B2, MinIO)</li>
         <li><a href="/crypto/">Cryptographic specification &amp; threat model</a></li>
         <li><a href="/privacy/">Privacy Policy</a> (Google Play compliance URL)</li>
-        <li><a href="https://github.com/caleb-ms/ciphersilo">Source code &amp; FOSS releases (MIT License)</a></li>
+        <li><a href="https://github.com/caleb-ms/ciphersilo/releases">GitHub Releases &amp; SHA-256 checksums</a></li>
+        <li><a href="https://github.com/caleb-ms/ciphersilo">Source code (MIT License)</a></li>
       </ul>
     </section>
   </main>

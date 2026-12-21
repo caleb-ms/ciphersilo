@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Privacy Policy — CipherSilo</title>
+  <meta name="description" content="CipherSilo Privacy Policy and Google Play Data Safety summary." />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -31,25 +32,63 @@
     </section>
 
     <section class="card">
-      <h2>2. User-Selected Storage Endpoints</h2>
+      <h2>2. Google Play Data Safety Summary</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Category</th>
+            <th>Collected by Developer</th>
+            <th>Shared with Third Parties</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Photos, Videos &amp; Files</td>
+            <td>No</td>
+            <td>No (encrypted on device; sent only to your own bucket)</td>
+          </tr>
+          <tr>
+            <td>Credentials / API Keys</td>
+            <td>No</td>
+            <td>No (stored locally in Android Keystore)</td>
+          </tr>
+          <tr>
+            <td>Analytics / Diagnostics</td>
+            <td>No</td>
+            <td>No</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>3. User-Selected Storage Endpoints</h2>
       <p>
         Network requests go exclusively to the S3-compatible bucket endpoint that you configure
         (such as Cloudflare R2, AWS S3, Backblaze B2, or a self-hosted S3/MinIO server). File contents,
-        filenames, and folder names are encrypted locally on your device before upload.
+        filenames, and folder names are encrypted locally on your device before upload using
+        <code>xchacha20poly1305-argon2id-blake3-v1</code>.
       </p>
     </section>
 
     <section class="card">
-      <h2>3. Local Storage &amp; Android Auto Backup</h2>
+      <h2>4. Local Storage, Keystore &amp; Credential Manager</h2>
       <p>
-        API credentials and cached keys are protected locally by the Android Keystore. Android cloud
-        backup is explicitly disabled (<code>android:allowBackup="false"</code>) so credentials and
-        vault keys are never copied to Google Drive backups.
+        API credentials and cached keys are protected locally by the hardware-backed Android Keystore
+        (StrongBox when available, TEE fallback). Android Auto Backup is explicitly disabled
+        (<code>android:allowBackup="false"</code>) so credentials and vault keys are never copied to
+        Google Drive backups.
+      </p>
+      <p>
+        If you choose to save your Vault Passphrase, CipherSilo uses Android's Jetpack Credential Manager
+        API so your chosen password manager (such as Google Password Manager, Bitwarden, or KeePassDX)
+        can store <strong>only the Vault Passphrase</strong>. Your 24-word BIP39 recovery key is never
+        sent to any password manager.
       </p>
     </section>
 
     <section class="card">
-      <h2>4. Contact &amp; Source Code</h2>
+      <h2>5. Contact &amp; Source Code</h2>
       <p>
         CipherSilo is open-source software licensed under the MIT License. Inspect the code or report
         privacy questions at <a href="https://github.com/caleb-ms/ciphersilo">github.com/caleb-ms/ciphersilo</a>.
