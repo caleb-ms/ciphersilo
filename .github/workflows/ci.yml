@@ -25,5 +25,24 @@ jobs:
       - name: Install native libsodium for JVM crypto tests
         run: sudo apt-get update && sudo apt-get install -y libsodium-dev
 
+      - name: Start local MinIO container for storage integration tests
+        run: |
+          docker run -d --name ciphersilo-minio \
+            -p 9000:9000 \
+            -e MINIO_ROOT_USER=minioadmin \
+            -e MINIO_ROOT_PASSWORD=minioadmin \
+            minio/minio server /data
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:9000/minio/health/live; then
+              echo "MinIO is ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "MinIO failed to start" >&2
+          exit 1
+
       - name: Run unit tests and assemble play/foss debug APKs
+        env:
+          CIPHERSILO_REQUIRE_MINIO: "true"
         run: ./gradlew test testDebugUnitTest assemblePlayDebug assembleFossDebug --no-daemon
