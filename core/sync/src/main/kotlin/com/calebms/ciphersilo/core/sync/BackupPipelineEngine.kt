@@ -18,11 +18,14 @@ import com.calebms.ciphersilo.core.model.VaultFile
 import com.calebms.ciphersilo.core.storage.MultipartCheckpoint
 import com.calebms.ciphersilo.core.storage.MultipartCheckpointListener
 import com.calebms.ciphersilo.core.storage.ResumableMultipartUploader
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -93,34 +96,68 @@ class BackupPipelineEngine(
     private val _syncState = MutableStateFlow(SyncState())
     val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
 
+    @Volatile
+    private var pauseRequested: Boolean = false
+
+    fun requestPause() {
+        pauseRequested = true
+        _syncState.update {
+            it.copy(
+                isSyncing = false,
+                activeUploads = 0,
+                statusMessage = "Paused",
+                lastError = null
+            )
+        }
+    }
+
     suspend fun runBackupCycle(
         masterKey: MasterKey,
         preferences: SyncPreferences,
         onAfterPartCheckpoint: (suspend (partNumber: Int) -> Unit)? = null
-    ): CipherSiloResult<BackupCycleReport> {
+    ): CipherSiloResult<BackupCycleReport> = withContext(Dispatchers.IO) {
         constraintChecker.check(preferences)?.let { err ->
             _syncState.update { it.copy(statusMessage = err.message, lastError = err) }
-            return CipherSiloResult.Failure(err)
+            return@withContext CipherSiloResult.Failure(err)
         }
         if (!syncMutex.tryLock()) {
-            return CipherSiloResult.Failure(CipherSiloError.SyncError.SyncAlreadyRunning)
+            return@withContext CipherSiloResult.Failure(CipherSiloError.SyncError.SyncAlreadyRunning)
         }
 
-        return try {
+        try {
+            pauseRequested = false
             _syncState.update { it.copy(isSyncing = true, statusMessage = "Pulling remote changes...", lastError = null) }
+
+            // Re-queue any previously paused upload tasks so Resume Sync continues cleanly.
+            val existingTasks = localStore.observeTransferQueue().first()
+            for (task in existingTasks) {
+                if (task.direction == TransferDirection.UPLOAD && task.status == TransferStatus.PAUSED) {
+                    localStore.upsertTransferTask(task.copy(status = TransferStatus.QUEUED))
+                }
+            }
 
             // 1. Pull first.
             val pull = when (val p = journalEngine.pullRemoteChanges(masterKey)) {
                 is CipherSiloResult.Success -> p.value
                 is CipherSiloResult.Failure -> {
                     _syncState.update { it.copy(isSyncing = false, statusMessage = p.error.message, lastError = p.error) }
-                    return p
+                    return@withContext p
                 }
+            }
+
+            if (pauseRequested) {
+                _syncState.update { it.copy(isSyncing = false, activeUploads = 0, statusMessage = "Paused") }
+                return@withContext CipherSiloResult.Success(BackupCycleReport(0, 0, 0, null, null))
             }
 
             // 2. Reconcile deleted local media (Hard Guardrail #3: local delete NEVER propagates!).
             _syncState.update { it.copy(statusMessage = "Checking local media...") }
             val reconciled = reconcileDeletedLocalFiles()
+
+            if (pauseRequested) {
+                _syncState.update { it.copy(isSyncing = false, activeUploads = 0, statusMessage = "Paused") }
+                return@withContext CipherSiloResult.Success(BackupCycleReport(reconciled, 0, 0, null, null))
+            }
 
             // 3. Incremental scan + streaming BLAKE3 dedup + enqueue new uploads.
             val deduplicated = scanAndEnqueueRules(masterKey)
@@ -128,13 +165,37 @@ class BackupPipelineEngine(
             // 4. Resumable streaming upload queue execution.
             val pendingUploads = localStore.getPendingTransfers()
                 .filter { it.direction == TransferDirection.UPLOAD }
-            _syncState.update { it.copy(activeUploads = pendingUploads.size, statusMessage = "Uploading encrypted files...") }
+            _syncState.update {
+                it.copy(
+                    activeUploads = pendingUploads.size,
+                    statusMessage = if (pendingUploads.isEmpty()) "Finalizing..." else "Uploading 0 of ${pendingUploads.size}..."
+                )
+            }
 
             var uploadedCount = 0
-            for (task in pendingUploads) {
+            var pausedMidCycle = false
+            for ((index, task) in pendingUploads.withIndex()) {
+                if (pauseRequested) {
+                    localStore.upsertTransferTask(task.copy(status = TransferStatus.PAUSED))
+                    pausedMidCycle = true
+                    break
+                }
+                val label = task.displayName.ifBlank { "file ${index + 1}" }
+                _syncState.update {
+                    it.copy(
+                        activeUploads = pendingUploads.size - index,
+                        statusMessage = "Uploading ${index + 1} of ${pendingUploads.size}: $label"
+                    )
+                }
                 val uploadRes = processUploadTask(masterKey, task, onAfterPartCheckpoint)
                 when (uploadRes) {
-                    is CipherSiloResult.Success -> uploadedCount++
+                    is CipherSiloResult.Success -> {
+                        if (pauseRequested) {
+                            pausedMidCycle = true
+                            break
+                        }
+                        uploadedCount++
+                    }
                     is CipherSiloResult.Failure -> {
                         _syncState.update {
                             it.copy(
@@ -144,19 +205,37 @@ class BackupPipelineEngine(
                                 lastError = uploadRes.error
                             )
                         }
-                        return uploadRes
+                        return@withContext uploadRes
                     }
                 }
             }
 
             // 5. Batched journal flush once per cycle (Hard Guardrail #6).
-            _syncState.update { it.copy(statusMessage = "Syncing encrypted index...") }
-            val flushedSeq = when (val flushed = journalEngine.flushPendingJournal(masterKey)) {
-                is CipherSiloResult.Success -> flushed.value
-                is CipherSiloResult.Failure -> {
-                    _syncState.update { it.copy(isSyncing = false, activeUploads = 0, statusMessage = flushed.error.message, lastError = flushed.error) }
-                    return flushed
+            val flushedSeq = if (!pausedMidCycle || uploadedCount > 0) {
+                _syncState.update { it.copy(statusMessage = "Syncing encrypted index...") }
+                when (val flushed = journalEngine.flushPendingJournal(masterKey)) {
+                    is CipherSiloResult.Success -> flushed.value
+                    is CipherSiloResult.Failure -> {
+                        _syncState.update { it.copy(isSyncing = false, activeUploads = 0, statusMessage = flushed.error.message, lastError = flushed.error) }
+                        return@withContext flushed
+                    }
                 }
+            } else {
+                null
+            }
+
+            if (pausedMidCycle) {
+                _syncState.update {
+                    it.copy(
+                        isSyncing = false,
+                        activeUploads = 0,
+                        statusMessage = "Paused",
+                        lastError = null
+                    )
+                }
+                return@withContext CipherSiloResult.Success(
+                    BackupCycleReport(reconciled, deduplicated, uploadedCount, flushedSeq, null)
+                )
             }
 
             // 6. Snapshot compaction if threshold reached.
@@ -165,7 +244,7 @@ class BackupPipelineEngine(
                 is CipherSiloResult.Success -> comp.value
                 is CipherSiloResult.Failure -> {
                     _syncState.update { it.copy(isSyncing = false, activeUploads = 0, statusMessage = comp.error.message, lastError = comp.error) }
-                    return comp
+                    return@withContext comp
                 }
             }
 
@@ -300,7 +379,9 @@ class BackupPipelineEngine(
                     s3MultipartUploadId = null,
                     partCheckpointsJson = json.encodeToString(checkpoint),
                     lastError = null,
-                    createdAtEpochMs = now
+                    createdAtEpochMs = now,
+                    displayName = candidate.displayName,
+                    mimeType = candidate.mimeType
                 )
                 localStore.upsertTransferTask(task)
                 existingQueueUris.add(candidate.localUri)
@@ -411,20 +492,36 @@ class BackupPipelineEngine(
                     runningTask.copy(
                         status = TransferStatus.COMPLETED,
                         bytesTransferred = checkpoint.encryptedSizeBytes,
-                        lastError = null
+                        lastError = null,
+                        displayName = checkpoint.displayName,
+                        mimeType = checkpoint.mimeType
                     )
                 )
                 CipherSiloResult.Success(Unit)
             }
             is CipherSiloResult.Failure -> {
-                localStore.upsertTransferTask(
-                    runningTask.copy(
-                        status = TransferStatus.FAILED,
-                        lastError = uploadResult.error.message,
-                        retryCount = runningTask.retryCount + 1
+                if (pauseRequested) {
+                    localStore.upsertTransferTask(
+                        runningTask.copy(
+                            status = TransferStatus.PAUSED,
+                            lastError = null,
+                            displayName = checkpoint.displayName,
+                            mimeType = checkpoint.mimeType
+                        )
                     )
-                )
-                uploadResult
+                    CipherSiloResult.Success(Unit)
+                } else {
+                    localStore.upsertTransferTask(
+                        runningTask.copy(
+                            status = TransferStatus.FAILED,
+                            lastError = uploadResult.error.message,
+                            retryCount = runningTask.retryCount + 1,
+                            displayName = checkpoint.displayName,
+                            mimeType = checkpoint.mimeType
+                        )
+                    )
+                    uploadResult
+                }
             }
         }
     }

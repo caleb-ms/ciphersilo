@@ -1,8 +1,13 @@
 package com.calebms.ciphersilo.core.database
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import com.calebms.ciphersilo.core.model.BackupRule
 import com.calebms.ciphersilo.core.model.BackupSourceType
 import com.calebms.ciphersilo.core.model.DeviceProfile
@@ -89,7 +94,9 @@ data class TransferQueueEntity(
     val s3MultipartUploadId: String?,
     val partCheckpoints: String?,
     val lastError: String?,
-    val createdAt: Long
+    val createdAt: Long,
+    @ColumnInfo(defaultValue = "") val displayName: String = "",
+    @ColumnInfo(defaultValue = "") val mimeType: String = ""
 )
 
 @Entity(
@@ -220,21 +227,32 @@ fun BackupRule.toEntity(): BackupRuleEntity = BackupRuleEntity(
     lastScanCursor = lastScanCursor
 )
 
-fun TransferQueueEntity.toDomain(): TransferTask = TransferTask(
-    taskId = taskId,
-    direction = TransferDirection.valueOf(direction),
-    fileId = fileId,
-    localUri = localUri,
-    targetFolderId = targetFolderId,
-    status = TransferStatus.valueOf(status),
-    bytesTransferred = bytesTransferred,
-    totalBytes = totalBytes,
-    retryCount = retryCount,
-    s3MultipartUploadId = s3MultipartUploadId,
-    partCheckpointsJson = partCheckpoints,
-    lastError = lastError,
-    createdAtEpochMs = createdAt
-)
+fun TransferQueueEntity.toDomain(): TransferTask {
+    val resolvedName = displayName.ifBlank {
+        extractCheckpointField(partCheckpoints, "displayName")
+            ?: localUri.substringAfterLast('/').substringAfterLast(':').ifBlank { "" }
+    }
+    val resolvedMime = mimeType.ifBlank {
+        extractCheckpointField(partCheckpoints, "mimeType").orEmpty()
+    }
+    return TransferTask(
+        taskId = taskId,
+        direction = TransferDirection.valueOf(direction),
+        fileId = fileId,
+        localUri = localUri,
+        targetFolderId = targetFolderId,
+        status = TransferStatus.valueOf(status),
+        bytesTransferred = bytesTransferred,
+        totalBytes = totalBytes,
+        retryCount = retryCount,
+        s3MultipartUploadId = s3MultipartUploadId,
+        partCheckpointsJson = partCheckpoints,
+        lastError = lastError,
+        createdAtEpochMs = createdAt,
+        displayName = resolvedName,
+        mimeType = resolvedMime
+    )
+}
 
 fun TransferTask.toEntity(): TransferQueueEntity = TransferQueueEntity(
     taskId = taskId,
@@ -249,8 +267,23 @@ fun TransferTask.toEntity(): TransferQueueEntity = TransferQueueEntity(
     s3MultipartUploadId = s3MultipartUploadId,
     partCheckpoints = partCheckpointsJson,
     lastError = lastError,
-    createdAt = createdAtEpochMs
+    createdAt = createdAtEpochMs,
+    displayName = displayName,
+    mimeType = mimeType
 )
+
+private val checkpointJsonParser = Json { ignoreUnknownKeys = true }
+
+private fun extractCheckpointField(rawJson: String?, field: String): String? {
+    if (rawJson.isNullOrBlank()) return null
+    return runCatching {
+        checkpointJsonParser.parseToJsonElement(rawJson)
+            .jsonObject[field]
+            ?.jsonPrimitive
+            ?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+    }.getOrNull()
+}
 
 fun UsageLedgerEntity.toDomain(): UsageLedgerEvent = UsageLedgerEvent(
     eventId = eventId,

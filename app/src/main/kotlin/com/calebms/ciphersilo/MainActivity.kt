@@ -1,7 +1,9 @@
 package com.calebms.ciphersilo
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -9,6 +11,8 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.widget.Toast
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -62,23 +66,35 @@ import com.calebms.ciphersilo.feature.rules.SettingsScreen
 import com.calebms.ciphersilo.feature.vault.VaultBrowserController
 import com.calebms.ciphersilo.feature.vault.VaultScreen
 import com.calebms.ciphersilo.ui.theme.CipherSiloTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var container: AppContainer
+    private val notificationsEnabledFlow = MutableStateFlow(false)
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        refreshNotificationStatus()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         container = (application as CipherSiloApplication).container
+        refreshNotificationStatus()
 
         setContent {
             CipherSiloTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     val session by container.sessionState.collectAsState()
+                    val notificationsEnabled by notificationsEnabledFlow.collectAsState()
                     val permissionLauncher = rememberLauncherForActivityResult(
                         contract = ActivityResultContracts.RequestMultiplePermissions()
-                    ) { /* App continues gracefully with whatever permissions were granted. */ }
+                    ) {
+                        refreshNotificationStatus()
+                    }
 
                     val requestMediaPermissions: () -> Unit = {
                         val permissions = buildList {
@@ -134,6 +150,8 @@ class MainActivity : ComponentActivity() {
                         is SessionState.Unlocked -> {
                             UnlockedAppShell(
                                 session = current,
+                                notificationsEnabled = notificationsEnabled,
+                                onConfigureNotifications = { handleConfigureNotifications() },
                                 onTakePersistableReadPermission = { uri ->
                                     runCatching {
                                         contentResolver.takePersistableUriPermission(
@@ -152,6 +170,60 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshNotificationStatus()
+    }
+
+    private fun refreshNotificationStatus() {
+        val managerEnabled = NotificationManagerCompat.from(this).areNotificationsEnabled()
+        val runtimeGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        notificationsEnabledFlow.value = managerEnabled && runtimeGranted
+    }
+
+    private fun handleConfigureNotifications() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationsEnabledFlow.value) {
+            val prefs = getSharedPreferences("ciphersilo_ui_prefs", Context.MODE_PRIVATE)
+            val askedOnce = prefs.getBoolean("asked_notifications_once", false)
+            val canRequest = !askedOnce || shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+            if (canRequest) {
+                prefs.edit().putBoolean("asked_notifications_once", true).apply()
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
+        }
+        openAppNotificationSettings()
+    }
+
+    private fun openAppNotificationSettings() {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            }
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+        }
+        runCatching { startActivity(intent) }
+            .onFailure {
+                val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                runCatching { startActivity(fallback) }
+                    .onFailure {
+                        Toast.makeText(this, "Unable to open notification settings.", Toast.LENGTH_SHORT).show()
+                    }
+            }
     }
 
     private fun openExternalUrl(url: String) {
@@ -221,6 +293,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun UnlockedAppShell(
     session: SessionState.Unlocked,
+    notificationsEnabled: Boolean,
+    onConfigureNotifications: () -> Unit,
     onTakePersistableReadPermission: (Uri) -> Unit,
     onOpenLocalFile: (String) -> Unit,
     onAddRootDownloadsRule: (RulesController, kotlinx.coroutines.CoroutineScope) -> Unit
@@ -314,7 +388,11 @@ private fun UnlockedAppShell(
                     onPickSafFolder = { safTreeLauncher.launch(null) },
                     onAddRootDownloadsRule = { onAddRootDownloadsRule(rulesController, scope) }
                 )
-                3 -> SettingsScreen(controller = settingsController)
+                3 -> SettingsScreen(
+                    controller = settingsController,
+                    notificationsEnabled = notificationsEnabled,
+                    onConfigureNotifications = onConfigureNotifications
+                )
             }
         }
     }

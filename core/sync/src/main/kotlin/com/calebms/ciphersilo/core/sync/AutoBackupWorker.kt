@@ -1,5 +1,6 @@
 package com.calebms.ciphersilo.core.sync
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
@@ -19,6 +20,7 @@ import androidx.work.WorkerParameters
 import com.calebms.ciphersilo.core.model.CipherSiloResult
 import com.calebms.ciphersilo.core.model.NetworkConstraint
 import com.calebms.ciphersilo.core.model.SyncPreferences
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -35,12 +37,36 @@ class AutoBackupWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
+    override suspend fun getForegroundInfo(): ForegroundInfo =
+        createForegroundInfo("Encrypting & syncing backups...")
+
     override suspend fun doWork(): Result {
         val activeRunner = BackupWorkerRegistry.runner ?: return Result.success()
-        runCatching { setForeground(createForegroundInfo("Encrypting & syncing backups...")) }
-        return when (activeRunner()) {
-            is CipherSiloResult.Success -> Result.success()
-            is CipherSiloResult.Failure -> Result.retry()
+        trySetForeground()
+        return try {
+            when (activeRunner()) {
+                is CipherSiloResult.Success -> Result.success()
+                is CipherSiloResult.Failure -> Result.retry()
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        }
+    }
+
+    private suspend fun trySetForeground() {
+        try {
+            setForeground(getForegroundInfo())
+        } catch (_: SecurityException) {
+            // Gracefully fall back to non-foreground WorkManager execution.
+        } catch (_: IllegalArgumentException) {
+            // Guard against OEM / API 36 foregroundServiceType mismatch.
+        } catch (_: IllegalStateException) {
+            // Worker may not be allowed to enter foreground from background state.
+        } catch (t: Throwable) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && t is ForegroundServiceStartNotAllowedException) {
+                return
+            }
+            if (t is CancellationException) throw t
         }
     }
 
@@ -106,6 +132,10 @@ class BackupWorkScheduler(
             ExistingWorkPolicy.KEEP,
             request
         )
+    }
+
+    fun cancelImmediateSync() {
+        workManager.cancelUniqueWork(IMMEDIATE_WORK_NAME)
     }
 
     fun cancelAll() {

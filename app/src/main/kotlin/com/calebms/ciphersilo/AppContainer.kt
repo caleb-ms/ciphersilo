@@ -266,7 +266,8 @@ class AppContainer(context: Context) {
             secretStore = secretStore,
             localDeviceId = deviceId,
             backupPipeline = backupPipeline,
-            masterKeyProvider = { activeMasterKey }
+            masterKeyProvider = { activeMasterKey },
+            onPauseSyncRequested = { workScheduler.cancelImmediateSync() }
         )
         BackupWorkerRegistry.runner = {
             val mk = activeMasterKey

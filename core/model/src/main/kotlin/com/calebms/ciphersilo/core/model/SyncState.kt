@@ -27,7 +27,9 @@ data class TransferTask(
     val s3MultipartUploadId: String? = null,
     val partCheckpointsJson: String? = null,
     val lastError: String? = null,
-    val createdAtEpochMs: Long
+    val createdAtEpochMs: Long,
+    val displayName: String = "",
+    val mimeType: String = ""
 )
 
 data class SyncState(
