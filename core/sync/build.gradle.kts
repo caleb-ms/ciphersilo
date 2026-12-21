@@ -2,6 +2,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     alias(libs.plugins.android.library)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 android {
@@ -27,6 +28,13 @@ kotlin {
 
 dependencies {
     api(project(":core:model"))
+    implementation(project(":core:crypto"))
+    implementation(project(":core:storage"))
+    implementation(project(":core:database"))
     implementation(libs.kotlinx.coroutines.core)
+    implementation(libs.kotlinx.serialization.json)
+
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.jna)
 }
