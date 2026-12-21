@@ -22,5 +22,8 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Install native libsodium for JVM crypto tests
+        run: sudo apt-get update && sudo apt-get install -y libsodium-dev
+
       - name: Run unit tests and assemble play/foss debug APKs
         run: ./gradlew test testDebugUnitTest assemblePlayDebug assembleFossDebug --no-daemon
