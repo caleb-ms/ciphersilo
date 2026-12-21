@@ -29,5 +29,8 @@ dependencies {
     api(project(":core:model"))
     implementation(libs.okhttp)
     implementation(libs.kotlinx.coroutines.core)
+
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.okhttp.mockwebserver)
 }
