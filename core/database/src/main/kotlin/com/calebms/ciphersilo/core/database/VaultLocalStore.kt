@@ -36,6 +36,7 @@ data class DeviceSyncWatermark(
  */
 interface VaultLocalStore {
     fun observeActiveFolders(parentId: String?): Flow<List<VaultFolder>>
+    fun observeAllActiveFolders(): Flow<List<VaultFolder>>
     suspend fun getFolderById(folderId: String): VaultFolder?
     suspend fun getMainRootFolder(): VaultFolder?
     suspend fun getAllFoldersIncludingDeleted(): List<VaultFolder>
@@ -73,6 +74,9 @@ interface VaultLocalStore {
 
     fun observeDeviceProfiles(): Flow<List<DeviceProfile>>
     suspend fun upsertDeviceProfile(profile: DeviceProfile)
+
+    /** Executes [block] atomically when backed by Room. */
+    suspend fun <T> runInTransaction(block: suspend () -> T): T
 
     /** Clears index caches (folders, files, watermarks) prior to full bucket rebuild. */
     suspend fun clearIndexForRebuild()

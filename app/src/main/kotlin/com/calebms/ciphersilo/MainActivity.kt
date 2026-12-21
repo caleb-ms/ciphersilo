@@ -65,11 +65,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -93,6 +96,7 @@ import androidx.fragment.app.FragmentActivity
 import com.calebms.ciphersilo.core.model.BackupSourceType
 import com.calebms.ciphersilo.core.model.CipherSiloResult
 import com.calebms.ciphersilo.core.model.ThemeMode
+import com.calebms.ciphersilo.core.model.VaultFile
 import com.calebms.ciphersilo.core.sync.VaultBootstrapper
 import com.calebms.ciphersilo.feature.dashboard.DashboardController
 import com.calebms.ciphersilo.feature.dashboard.DashboardScreen
@@ -104,8 +108,10 @@ import com.calebms.ciphersilo.feature.rules.BackupRulesScreen
 import com.calebms.ciphersilo.feature.rules.RulesController
 import com.calebms.ciphersilo.feature.rules.SettingsController
 import com.calebms.ciphersilo.feature.rules.SettingsScreen
+import com.calebms.ciphersilo.feature.vault.PhotoViewerOverlay
 import com.calebms.ciphersilo.feature.vault.VaultBrowserController
 import com.calebms.ciphersilo.feature.vault.VaultScreen
+import com.calebms.ciphersilo.feature.vault.VideoPlayerOverlay
 import com.calebms.ciphersilo.ui.theme.CipherSiloTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -116,6 +122,7 @@ class MainActivity : FragmentActivity() {
     private val notificationsEnabledFlow = MutableStateFlow(false)
     private var lastBackgroundedElapsedMs: Long = 0L
     private var suppressNextAutoLock: Boolean = false
+    private var isMediaViewerOpen: Boolean = false
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -138,6 +145,7 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             val themeMode by container.themeMode.collectAsState()
+            val blockViewerScreenshots by container.blockViewerScreenshots.collectAsState()
             val systemDark = isSystemInDarkTheme()
             val useDarkTheme = when (themeMode) {
                 ThemeMode.SYSTEM -> systemDark
@@ -163,6 +171,19 @@ class MainActivity : FragmentActivity() {
                     uiScope.launch {
                         rootSnackbarHost.currentSnackbarData?.dismiss()
                         rootSnackbarHost.showSnackbar(message)
+                    }
+                }
+                val showUndoSnackbar: (String, String, () -> Unit) -> Unit = { message, actionLabel, onAction ->
+                    uiScope.launch {
+                        rootSnackbarHost.currentSnackbarData?.dismiss()
+                        val result = rootSnackbarHost.showSnackbar(
+                            message = message,
+                            actionLabel = actionLabel,
+                            duration = SnackbarDuration.Long
+                        )
+                        if (result == SnackbarResult.ActionPerformed) {
+                            onAction()
+                        }
                     }
                 }
 
@@ -267,9 +288,14 @@ class MainActivity : FragmentActivity() {
                             session = current,
                             snackbarHostState = rootSnackbarHost,
                             showSnackbar = showSnackbar,
+                            showUndoSnackbar = showUndoSnackbar,
                             notificationsEnabled = notificationsEnabled,
                             themeMode = themeMode,
+                            useDarkTheme = useDarkTheme,
                             onSelectThemeMode = { container.setThemeMode(it) },
+                            blockViewerScreenshots = blockViewerScreenshots,
+                            onToggleBlockViewerScreenshots = { container.setBlockViewerScreenshots(it) },
+                            onMediaViewerOpenChanged = { open -> isMediaViewerOpen = open },
                             aboutInfo = aboutInfo,
                             onOpenUrl = { url -> openExternalUrl(url, showSnackbar) },
                             onRateOnPlay = { openPlayStoreListing(showSnackbar) },
@@ -325,6 +351,9 @@ class MainActivity : FragmentActivity() {
     override fun onStop() {
         super.onStop()
         lastBackgroundedElapsedMs = SystemClock.elapsedRealtime()
+        if (!isMediaViewerOpen || container.isBiometricLockEnabled()) {
+            container.clearAllMediaPreviews()
+        }
     }
 
     private fun biometricAuthenticators(): Int =
@@ -550,9 +579,14 @@ private fun UnlockedAppShell(
     session: SessionState.Unlocked,
     snackbarHostState: SnackbarHostState,
     showSnackbar: (String) -> Unit,
+    showUndoSnackbar: (String, String, () -> Unit) -> Unit,
     notificationsEnabled: Boolean,
     themeMode: ThemeMode,
+    useDarkTheme: Boolean,
     onSelectThemeMode: (ThemeMode) -> Unit,
+    blockViewerScreenshots: Boolean,
+    onToggleBlockViewerScreenshots: (Boolean) -> Unit,
+    onMediaViewerOpenChanged: (Boolean) -> Unit,
     aboutInfo: AppAboutInfo,
     onOpenUrl: (String) -> Unit,
     onRateOnPlay: () -> Unit,
@@ -565,9 +599,12 @@ private fun UnlockedAppShell(
 ) {
     val scope = rememberCoroutineScope()
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var activePhotoViewer by remember(session) { mutableStateOf<Pair<List<VaultFile>, String>?>(null) }
+    var activeVideoPlayer by remember(session) { mutableStateOf<VaultFile?>(null) }
 
     val dashboardController = remember(session) { DashboardController(session.repository) }
     val vaultController = remember(session) { VaultBrowserController(session.repository) }
+    val allFolders by vaultController.allFolders.collectAsState(initial = emptyList())
     val rulesController = remember(session) {
         RulesController(
             repository = session.repository,
@@ -581,6 +618,14 @@ private fun UnlockedAppShell(
             prefsGateway = session.prefsGateway,
             settingsGateway = session.settingsGateway
         )
+    }
+
+    val anyViewerOpen = activePhotoViewer != null || activeVideoPlayer != null
+    LaunchedEffect(anyViewerOpen) {
+        onMediaViewerOpenChanged(anyViewerOpen)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onMediaViewerOpenChanged(false) }
     }
 
     val manualFilesLauncher = rememberLauncherForActivityResult(
@@ -626,83 +671,156 @@ private fun UnlockedAppShell(
         )
     }
 
-    Scaffold(
-        contentWindowInsets = WindowInsets.safeDrawing,
-        containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { CipherSiloSnackbarHost(snackbarHostState) },
-        bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                windowInsets = NavigationBarDefaults.windowInsets
-            ) {
-                tabs.forEachIndexed { index, item ->
-                    val isSelected = selectedTab == index
-                    NavigationBarItem(
-                        selected = isSelected,
-                        onClick = { selectedTab = index },
-                        icon = {
-                            Icon(
-                                imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
-                                contentDescription = item.label
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
+            containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = { CipherSiloSnackbarHost(snackbarHostState) },
+            bottomBar = {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    windowInsets = NavigationBarDefaults.windowInsets
+                ) {
+                    tabs.forEachIndexed { index, item ->
+                        val isSelected = selectedTab == index
+                        NavigationBarItem(
+                            selected = isSelected,
+                            onClick = { selectedTab = index },
+                            icon = {
+                                Icon(
+                                    imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
+                                    contentDescription = item.label
+                                )
+                            },
+                            label = { Text(item.label) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        },
-                        label = { Text(item.label) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            selectedTextColor = MaterialTheme.colorScheme.primary,
-                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                when (selectedTab) {
+                    0 -> DashboardScreen(
+                        controller = dashboardController,
+                        onRequestManualFilePicker = {
+                            onBeforeExternalLaunch()
+                            manualFilesLauncher.launch(arrayOf("*/*"))
+                        },
+                        onShowSnackbar = showSnackbar
+                    )
+                    1 -> VaultScreen(
+                        controller = vaultController,
+                        onOpenLocalFile = onOpenLocalFile,
+                        onOpenPhotoViewer = { photos, initialId ->
+                            activePhotoViewer = photos to initialId
+                        },
+                        onOpenVideoPlayer = { file ->
+                            activeVideoPlayer = file
+                        },
+                        onShowSnackbar = showSnackbar,
+                        onShowUndoSnackbar = showUndoSnackbar
+                    )
+                    2 -> BackupRulesScreen(
+                        controller = rulesController,
+                        onPickSafFolder = {
+                            onBeforeExternalLaunch()
+                            safTreeLauncher.launch(null)
+                        },
+                        onAddRootDownloadsRule = { onAddRootDownloadsRule(rulesController, scope) },
+                        onShowSnackbar = showSnackbar
+                    )
+                    3 -> SettingsScreen(
+                        controller = settingsController,
+                        notificationsEnabled = notificationsEnabled,
+                        onConfigureNotifications = onConfigureNotifications,
+                        onRequestBiometricToggle = { requested ->
+                            onRequestBiometricToggle(requested, settingsController, scope)
+                        },
+                        blockViewerScreenshots = blockViewerScreenshots,
+                        onToggleBlockViewerScreenshots = onToggleBlockViewerScreenshots,
+                        themeMode = themeMode,
+                        onSelectThemeMode = onSelectThemeMode,
+                        bucketPreset = session.bucketConfig.preset,
+                        aboutInfo = aboutInfo,
+                        onOpenUrl = onOpenUrl,
+                        onRateOnPlay = onRateOnPlay,
+                        onShowSnackbar = showSnackbar
                     )
                 }
             }
         }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            when (selectedTab) {
-                0 -> DashboardScreen(
-                    controller = dashboardController,
-                    onRequestManualFilePicker = {
-                        onBeforeExternalLaunch()
-                        manualFilesLauncher.launch(arrayOf("*/*"))
-                    },
-                    onShowSnackbar = showSnackbar
-                )
-                1 -> VaultScreen(
-                    controller = vaultController,
-                    onOpenLocalFile = onOpenLocalFile,
-                    onShowSnackbar = showSnackbar
-                )
-                2 -> BackupRulesScreen(
-                    controller = rulesController,
-                    onPickSafFolder = {
-                        onBeforeExternalLaunch()
-                        safTreeLauncher.launch(null)
-                    },
-                    onAddRootDownloadsRule = { onAddRootDownloadsRule(rulesController, scope) },
-                    onShowSnackbar = showSnackbar
-                )
-                3 -> SettingsScreen(
-                    controller = settingsController,
-                    notificationsEnabled = notificationsEnabled,
-                    onConfigureNotifications = onConfigureNotifications,
-                    onRequestBiometricToggle = { requested ->
-                        onRequestBiometricToggle(requested, settingsController, scope)
-                    },
-                    themeMode = themeMode,
-                    onSelectThemeMode = onSelectThemeMode,
-                    bucketPreset = session.bucketConfig.preset,
-                    aboutInfo = aboutInfo,
-                    onOpenUrl = onOpenUrl,
-                    onRateOnPlay = onRateOnPlay,
-                    onShowSnackbar = showSnackbar
-                )
-            }
+
+        activePhotoViewer?.let { (photos, initialId) ->
+            PhotoViewerOverlay(
+                photos = photos,
+                initialFileId = initialId,
+                allFolders = allFolders,
+                previewSource = session.previewSource,
+                flagSecureEnabled = blockViewerScreenshots,
+                restoreLightSystemBars = !useDarkTheme,
+                onClose = { activePhotoViewer = null },
+                onDownloadFile = { file ->
+                    scope.launch { vaultController.downloadFile(file.fileId) }
+                },
+                onMoveFileToFolder = { fileId, destination ->
+                    scope.launch {
+                        vaultController.moveFilesWithUndo(
+                            fileIds = listOf(fileId),
+                            targetFolderId = destination.folderId,
+                            targetFolderName = destination.name
+                        )
+                    }
+                },
+                onCreateFolder = { parentId, name ->
+                    vaultController.createFolderInParent(parentId, name)
+                },
+                onDeleteFile = { file ->
+                    scope.launch { vaultController.deleteFile(file.fileId) }
+                    val remaining = photos.filterNot { it.fileId == file.fileId }
+                    activePhotoViewer = if (remaining.isEmpty()) {
+                        null
+                    } else {
+                        remaining to remaining.first().fileId
+                    }
+                }
+            )
+        }
+
+        activeVideoPlayer?.let { videoFile ->
+            VideoPlayerOverlay(
+                file = videoFile,
+                allFolders = allFolders,
+                previewSource = session.previewSource,
+                flagSecureEnabled = blockViewerScreenshots,
+                restoreLightSystemBars = !useDarkTheme,
+                onClose = { activeVideoPlayer = null },
+                onDownloadFile = { file ->
+                    scope.launch { vaultController.downloadFile(file.fileId) }
+                },
+                onMoveFileToFolder = { fileId, destination ->
+                    scope.launch {
+                        vaultController.moveFilesWithUndo(
+                            fileIds = listOf(fileId),
+                            targetFolderId = destination.folderId,
+                            targetFolderName = destination.name
+                        )
+                    }
+                },
+                onCreateFolder = { parentId, name ->
+                    vaultController.createFolderInParent(parentId, name)
+                }
+            )
         }
     }
 }

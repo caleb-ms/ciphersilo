@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.RateReview
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.ScreenshotMonitor
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -89,6 +90,8 @@ fun SettingsScreen(
     notificationsEnabled: Boolean = true,
     onConfigureNotifications: () -> Unit = {},
     onRequestBiometricToggle: ((Boolean) -> Unit)? = null,
+    blockViewerScreenshots: Boolean = false,
+    onToggleBlockViewerScreenshots: (Boolean) -> Unit = {},
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     onSelectThemeMode: (ThemeMode) -> Unit = {},
     bucketPreset: ProviderPreset = ProviderPreset.CUSTOM_S3,
@@ -195,6 +198,8 @@ fun SettingsScreen(
                         "AndroidX WorkManager — Background sync scheduling",
                         "AndroidX Biometric & Fragment — Unlock Gate",
                         "AndroidX Credentials — Vault passphrase manager integration",
+                        "Coil — Local image & video frame thumbnails",
+                        "AndroidX Media3 ExoPlayer — In-app video playback",
                         "Kotlin Coroutines & Serialization — Async & JSON wire format",
                         "BIP39 English Wordlist — 24-word recovery mnemonic"
                     ).forEach { lib ->
@@ -343,6 +348,25 @@ fun SettingsScreen(
                             scope.launch { controller.toggleBiometricLock(enabled) }
                         }
                     }
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Rounded.ScreenshotMonitor, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Block screenshots in media viewer", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Prevents screenshots and screen recording while viewing decrypted photos or videos",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = blockViewerScreenshots,
+                    onCheckedChange = onToggleBlockViewerScreenshots
                 )
             }
             OutlinedButton(

@@ -10,6 +10,7 @@ import com.calebms.ciphersilo.core.model.CryptoEngine
 import com.calebms.ciphersilo.core.model.DeviceProfile
 import com.calebms.ciphersilo.core.model.FolderDeletionSummary
 import com.calebms.ciphersilo.core.model.MasterKey
+import com.calebms.ciphersilo.core.model.MoveUndoToken
 import com.calebms.ciphersilo.core.model.StorageProvider
 import com.calebms.ciphersilo.core.model.SyncState
 import com.calebms.ciphersilo.core.model.TransferDirection
@@ -20,6 +21,7 @@ import com.calebms.ciphersilo.core.model.UsageTimeframe
 import com.calebms.ciphersilo.core.model.VaultFile
 import com.calebms.ciphersilo.core.model.VaultFolder
 import com.calebms.ciphersilo.core.model.VaultRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -63,6 +65,9 @@ class DefaultVaultRepository(
 
     override fun observeFolders(parentId: String?): Flow<List<VaultFolder>> =
         localStore.observeActiveFolders(parentId)
+
+    override fun observeAllFolders(): Flow<List<VaultFolder>> =
+        localStore.observeAllActiveFolders()
 
     override fun observeFiles(folderId: String): Flow<List<VaultFile>> =
         localStore.observeActiveFiles(folderId)
@@ -134,6 +139,49 @@ class DefaultVaultRepository(
         }
     }
 
+    override suspend fun moveFolder(folderId: String, newParentId: String): CipherSiloResult<VaultFolder> {
+        val folder = localStore.getFolderById(folderId)
+        if (folder == null || folder.isDeleted) {
+            return CipherSiloResult.Failure(CipherSiloError.VaultError.FolderNotFound(folderId))
+        }
+        if (folder.isMainRoot) {
+            return CipherSiloResult.Failure(CipherSiloError.VaultError.CannotMoveMainRoot)
+        }
+        val newParent = localStore.getFolderById(newParentId)
+        if (newParent == null || newParent.isDeleted) {
+            return CipherSiloResult.Failure(CipherSiloError.VaultError.FolderNotFound(newParentId))
+        }
+        if (newParentId == folderId) {
+            return CipherSiloResult.Failure(CipherSiloError.VaultError.InvalidFolderMoveCycle)
+        }
+        // Cycle guard: walk upward from newParent to root and reject if folderId is an ancestor.
+        val visited = mutableSetOf(newParentId)
+        var ancestorId = newParent.parentId
+        while (ancestorId != null) {
+            if (ancestorId == folderId) {
+                return CipherSiloResult.Failure(CipherSiloError.VaultError.InvalidFolderMoveCycle)
+            }
+            if (!visited.add(ancestorId)) break
+            ancestorId = localStore.getFolderById(ancestorId)?.parentId
+        }
+        if (folder.parentId == newParentId) {
+            return CipherSiloResult.Success(folder)
+        }
+        val updated = localStore.runInTransaction {
+            val nextUpdatedAt = maxOf(clockEpochMs(), folder.updatedAtEpochMs + 1L)
+            val moved = folder.copy(
+                parentId = newParentId,
+                updatedAtEpochMs = nextUpdatedAt,
+                modifiedByDeviceId = localDeviceId
+            )
+            // Strictly O(1) metadata edit — zero blob re-uploads!
+            journalEngine.recordLocalFolderMutation(moved)
+            moved
+        }
+        bestEffortFlushJournal()
+        return CipherSiloResult.Success(updated)
+    }
+
     override suspend fun summarizeFolderDeletion(folderId: String): CipherSiloResult<FolderDeletionSummary> {
         val target = localStore.getFolderById(folderId)
             ?: return CipherSiloResult.Failure(CipherSiloError.VaultError.FolderNotFound(folderId))
@@ -185,22 +233,62 @@ class DefaultVaultRepository(
         return deleteUnreferencedBlobs(candidateBlobIds)
     }
 
-    override suspend fun moveFiles(fileIds: List<String>, targetFolderId: String): CipherSiloResult<Unit> {
-        val mk = requireMasterKey() ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+    override suspend fun moveFiles(fileIds: List<String>, targetFolderId: String): CipherSiloResult<Unit> =
+        when (val res = moveFilesWithUndo(fileIds, targetFolderId)) {
+            is CipherSiloResult.Success -> CipherSiloResult.Success(Unit)
+            is CipherSiloResult.Failure -> res
+        }
+
+    override suspend fun moveFilesWithUndo(
+        fileIds: List<String>,
+        targetFolderId: String
+    ): CipherSiloResult<MoveUndoToken> {
         val target = localStore.getFolderById(targetFolderId)
         if (target == null || target.isDeleted) {
             return CipherSiloResult.Failure(CipherSiloError.VaultError.FolderNotFound(targetFolderId))
         }
-        val now = clockEpochMs()
-        for (fileId in fileIds) {
-            val rec = localStore.getFileRecordById(fileId) ?: continue
-            if (rec.file.isDeleted) continue
-            journalEngine.recordLocalFileMutation(rec.file.copy(folderId = targetFolderId, updatedAtEpochMs = now))
+        val previousFolderByFileId = linkedMapOf<String, String>()
+        localStore.runInTransaction {
+            val now = clockEpochMs()
+            for (fileId in fileIds.distinct()) {
+                val rec = localStore.getFileRecordById(fileId) ?: continue
+                if (rec.file.isDeleted || rec.file.folderId == targetFolderId) continue
+                previousFolderByFileId[fileId] = rec.file.folderId
+                val nextUpdatedAt = maxOf(now, rec.file.updatedAtEpochMs + 1L)
+                journalEngine.recordLocalFileMutation(
+                    rec.file.copy(folderId = targetFolderId, updatedAtEpochMs = nextUpdatedAt)
+                )
+            }
         }
-        return when (val flush = journalEngine.flushPendingJournal(mk)) {
-            is CipherSiloResult.Success -> CipherSiloResult.Success(Unit)
-            is CipherSiloResult.Failure -> flush
+        if (previousFolderByFileId.isNotEmpty()) {
+            bestEffortFlushJournal()
         }
+        return CipherSiloResult.Success(MoveUndoToken(previousFolderByFileId.toMap()))
+    }
+
+    override suspend fun undoMoveFiles(token: MoveUndoToken): CipherSiloResult<Unit> {
+        if (token.previousFolderByFileId.isEmpty()) {
+            return CipherSiloResult.Success(Unit)
+        }
+        var restoredAny = false
+        localStore.runInTransaction {
+            val now = clockEpochMs()
+            for ((fileId, prevFolderId) in token.previousFolderByFileId) {
+                val prevFolder = localStore.getFolderById(prevFolderId) ?: continue
+                if (prevFolder.isDeleted) continue
+                val rec = localStore.getFileRecordById(fileId) ?: continue
+                if (rec.file.isDeleted || rec.file.folderId == prevFolderId) continue
+                val nextUpdatedAt = maxOf(now, rec.file.updatedAtEpochMs + 1L)
+                journalEngine.recordLocalFileMutation(
+                    rec.file.copy(folderId = prevFolderId, updatedAtEpochMs = nextUpdatedAt)
+                )
+                restoredAny = true
+            }
+        }
+        if (restoredAny) {
+            bestEffortFlushJournal()
+        }
+        return CipherSiloResult.Success(Unit)
     }
 
     override suspend fun deleteFiles(fileIds: List<String>): CipherSiloResult<Unit> {
@@ -221,7 +309,12 @@ class DefaultVaultRepository(
     }
 
     /** Streams and decrypts a cloud blob directly into [destination] without buffering whole files in RAM. */
-    suspend fun downloadAndDecryptFile(fileId: String, destination: OutputStream): CipherSiloResult<Long> {
+    suspend fun downloadAndDecryptFile(
+        fileId: String,
+        destination: OutputStream,
+        onBytesDecrypted: (Long) -> Unit = {},
+        isCancelled: () -> Boolean = { false }
+    ): CipherSiloResult<Long> {
         val mk = requireMasterKey() ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
         val file = localStore.getFileRecordById(fileId)?.file
             ?: return CipherSiloResult.Failure(CipherSiloError.VaultError.FileNotFound(fileId))
@@ -238,8 +331,13 @@ class DefaultVaultRepository(
                 is CipherSiloResult.Success -> get.value
                 is CipherSiloResult.Failure -> return get
             }
+            val countingOut = ProgressCancelableOutputStream(destination, onBytesDecrypted, isCancelled)
             stream.use { input ->
-                crypto.decryptBlobStream(file.blobId, fileDek, input, destination)
+                try {
+                    crypto.decryptBlobStream(file.blobId, fileDek, input, countingOut)
+                } catch (ce: CancellationException) {
+                    throw ce
+                }
             }
         }
     }
@@ -405,5 +503,54 @@ class DefaultVaultRepository(
         }
     }
 
+    private suspend fun bestEffortFlushJournal() {
+        val mk = masterKeyProvider() ?: return
+        runCatching { journalEngine.flushPendingJournal(mk) }
+    }
+
     private fun requireMasterKey(): MasterKey? = masterKeyProvider()
+}
+
+private class ProgressCancelableOutputStream(
+    private val delegate: OutputStream,
+    private val onBytesWritten: (Long) -> Unit,
+    private val isCancelled: () -> Boolean
+) : OutputStream() {
+    private var totalWritten = 0L
+    private var lastReportedBytes = 0L
+    private var lastReportedAtMs = 0L
+
+    override fun write(b: Int) {
+        checkCancelled()
+        delegate.write(b)
+        totalWritten += 1L
+        reportIfDue(force = false)
+    }
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        checkCancelled()
+        delegate.write(b, off, len)
+        totalWritten += len.toLong()
+        reportIfDue(force = false)
+    }
+
+    override fun flush() {
+        delegate.flush()
+        reportIfDue(force = true)
+    }
+
+    private fun checkCancelled() {
+        if (isCancelled()) {
+            throw CancellationException("Preview decryption cancelled")
+        }
+    }
+
+    private fun reportIfDue(force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (force || (totalWritten - lastReportedBytes) >= 65_536L || (now - lastReportedAtMs) >= 50L) {
+            lastReportedBytes = totalWritten
+            lastReportedAtMs = now
+            onBytesWritten(totalWritten)
+        }
+    }
 }

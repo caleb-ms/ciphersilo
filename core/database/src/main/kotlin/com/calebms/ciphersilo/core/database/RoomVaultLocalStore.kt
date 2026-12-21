@@ -20,6 +20,9 @@ class RoomVaultLocalStore(
     override fun observeActiveFolders(parentId: String?): Flow<List<VaultFolder>> =
         db.folderDao().observeActiveChildren(parentId).map { list -> list.map { it.toDomain() } }
 
+    override fun observeAllActiveFolders(): Flow<List<VaultFolder>> =
+        db.folderDao().observeAllActive().map { list -> list.map { it.toDomain() } }
+
     override suspend fun getFolderById(folderId: String): VaultFolder? =
         db.folderDao().getById(folderId)?.toDomain()
 
@@ -180,6 +183,9 @@ class RoomVaultLocalStore(
     override suspend fun upsertDeviceProfile(profile: DeviceProfile) {
         db.deviceProfileDao().upsert(profile.toEntity())
     }
+
+    override suspend fun <T> runInTransaction(block: suspend () -> T): T =
+        db.withTransaction { block() }
 
     override suspend fun clearIndexForRebuild() {
         db.withTransaction {
