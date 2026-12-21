@@ -1,27 +1,52 @@
 package com.calebms.ciphersilo.feature.onboarding
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,8 +62,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalAutofillManager
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -55,7 +83,9 @@ import kotlinx.coroutines.launch
 fun OnboardingFlow(
     controller: OnboardingController,
     onOpenUrl: (String) -> Unit,
-    onFinished: (enableAutoBackup: Boolean) -> Unit
+    onFinished: (enableAutoBackup: Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    onShowSnackbar: (String) -> Unit = {}
 ) {
     val state by controller.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -66,51 +96,104 @@ fun OnboardingFlow(
         }
     }
 
+    val progress = stepProgress(state.step)
+
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (progress != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stepProgressLabel(state.step),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                )
+            }
+        }
+
         state.errorMessage?.let { msg ->
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top
                 ) {
-                    Text(
-                        text = msg,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(20.dp)
                     )
-                    state.errorActionHint?.let { hint ->
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = hint,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = msg,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
                         )
-                    }
-                    state.errorDiagnosticDetail?.let { diag ->
-                        Text(
-                            text = diag,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        state.errorActionHint?.let { hint ->
+                            Text(
+                                text = hint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f)
+                            )
+                        }
+                        state.errorDiagnosticDetail?.let { diag ->
+                            Text(
+                                text = diag,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f)
+                            )
+                        }
                     }
                 }
             }
         }
+
         state.infoMessage?.let { msg ->
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = msg,
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(12.dp)
-                )
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = msg,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
             }
         }
 
@@ -126,7 +209,8 @@ fun OnboardingFlow(
             OnboardingStep.PROVIDER_GUIDE -> ProviderGuideStep(
                 guide = ProviderGuides.forPreset(state.selectedPreset),
                 onContinue = { controller.proceedToCredentials() },
-                onBack = { controller.goBack() }
+                onBack = { controller.goBack() },
+                onShowSnackbar = onShowSnackbar
             )
             OnboardingStep.CREDENTIALS_PROBE -> CredentialsStep(
                 state = state,
@@ -140,7 +224,8 @@ fun OnboardingFlow(
             )
             OnboardingStep.NEW_VAULT_RECOVERY_WORDS -> RecoveryWordsDisplayStep(
                 words = state.generatedMnemonicWords,
-                onContinue = { controller.proceedToWordVerification() }
+                onContinue = { controller.proceedToWordVerification() },
+                onShowSnackbar = onShowSnackbar
             )
             OnboardingStep.NEW_VAULT_VERIFY_WORDS -> RecoveryWordsVerifyStep(
                 state = state,
@@ -162,6 +247,73 @@ fun OnboardingFlow(
             )
             OnboardingStep.COMPLETE -> Unit
         }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+private fun stepProgress(step: OnboardingStep): Float? = when (step) {
+    OnboardingStep.WELCOME, OnboardingStep.COMPLETE -> null
+    OnboardingStep.CHOOSE_PROVIDER -> 0.2f
+    OnboardingStep.PROVIDER_GUIDE -> 0.4f
+    OnboardingStep.CREDENTIALS_PROBE -> 0.6f
+    OnboardingStep.NEW_VAULT_PASSPHRASE, OnboardingStep.EXISTING_VAULT_UNLOCK -> 0.78f
+    OnboardingStep.NEW_VAULT_RECOVERY_WORDS, OnboardingStep.NEW_VAULT_VERIFY_WORDS -> 0.9f
+    OnboardingStep.NEW_VAULT_DEFAULTS, OnboardingStep.EXISTING_VAULT_NEW_DEVICE_RULES -> 1.0f
+}
+
+private fun stepProgressLabel(step: OnboardingStep): String = when (step) {
+    OnboardingStep.CHOOSE_PROVIDER -> "Step 1 of 5 • Choose storage"
+    OnboardingStep.PROVIDER_GUIDE -> "Step 2 of 5 • Setup guide"
+    OnboardingStep.CREDENTIALS_PROBE -> "Step 3 of 5 • Connect bucket"
+    OnboardingStep.NEW_VAULT_PASSPHRASE -> "Step 4 of 5 • Vault passphrase"
+    OnboardingStep.NEW_VAULT_RECOVERY_WORDS -> "Step 4 of 5 • Save recovery key"
+    OnboardingStep.NEW_VAULT_VERIFY_WORDS -> "Step 4 of 5 • Verify recovery key"
+    OnboardingStep.NEW_VAULT_DEFAULTS -> "Step 5 of 5 • Backup defaults"
+    OnboardingStep.EXISTING_VAULT_UNLOCK -> "Step 4 of 5 • Unlock existing vault"
+    OnboardingStep.EXISTING_VAULT_NEW_DEVICE_RULES -> "Step 5 of 5 • Confirm device rules"
+    OnboardingStep.WELCOME, OnboardingStep.COMPLETE -> ""
+}
+
+@Composable
+private fun TonalCard(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
+    val shape = RoundedCornerShape(16.dp)
+    val colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+    val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    if (onClick != null) {
+        Card(modifier = modifier, onClick = onClick, shape = shape, colors = colors, border = border) {
+            content()
+        }
+    } else {
+        Card(modifier = modifier, shape = shape, colors = colors, border = border) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun ProviderLogoBadge(preset: ProviderPreset) {
+    val (drawableRes, tintBg) = when (preset) {
+        ProviderPreset.CLOUDFLARE_R2 -> R.drawable.ic_provider_cloudflare_r2 to Color(0xFFF38020).copy(alpha = 0.14f)
+        ProviderPreset.AWS_S3 -> R.drawable.ic_provider_aws_s3 to Color(0xFFFF9900).copy(alpha = 0.14f)
+        ProviderPreset.BACKBLAZE_B2 -> R.drawable.ic_provider_backblaze_b2 to Color(0xFFE21E29).copy(alpha = 0.14f)
+        ProviderPreset.CUSTOM_S3 -> R.drawable.ic_provider_custom_s3 to MaterialTheme.colorScheme.primaryContainer
+    }
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(tintBg),
+        contentAlignment = Alignment.Center
+    ) {
+        Image(
+            painter = painterResource(drawableRes),
+            contentDescription = preset.displayName,
+            modifier = Modifier.size(26.dp)
+        )
     }
 }
 
@@ -170,22 +322,75 @@ private fun WelcomeStep(
     onGetStarted: () -> Unit,
     onOpenUrl: (String) -> Unit
 ) {
-    Text("CipherSilo", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.height(16.dp))
+    Box(
+        modifier = Modifier
+            .size(72.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(MaterialTheme.colorScheme.primaryContainer),
+        contentAlignment = Alignment.Center
+    ) {
+        Image(
+            painter = painterResource(R.drawable.ic_ciphersilo_emblem),
+            contentDescription = "CipherSilo logo",
+            modifier = Modifier.size(52.dp)
+        )
+    }
+    Text("CipherSilo", style = MaterialTheme.typography.headlineLarge)
     Text(
         "Zero-server, client-side encrypted Android backup straight to your own S3-compatible bucket.",
-        style = MaterialTheme.typography.bodyLarge
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+
+    TonalCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            WelcomeHighlightRow(Icons.Rounded.Lock, "Encrypted on your device before upload (XChaCha20-Poly1305).")
+            WelcomeHighlightRow(Icons.Rounded.Shield, "Zero developer servers, accounts, or telemetry.")
+            WelcomeHighlightRow(Icons.Rounded.Key, "Bring your own bucket: R2, Backblaze B2, AWS S3, or MinIO.")
+        }
+    }
+
+    Spacer(Modifier.height(4.dp))
+    Button(
+        onClick = onGetStarted,
+        modifier = Modifier.fillMaxWidth().height(52.dp),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Text("Get Started", style = MaterialTheme.typography.labelLarge)
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center
+    ) {
         TextButton(onClick = { onOpenUrl("https://ciphersilo.calebms.com") }) {
-            Text("ciphersilo.calebms.com")
+            Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Website")
         }
         TextButton(onClick = { onOpenUrl("https://ciphersilo.calebms.com/privacy") }) {
             Text("Privacy Policy")
         }
     }
-    Spacer(Modifier.height(12.dp))
-    Button(onClick = onGetStarted, modifier = Modifier.fillMaxWidth()) {
-        Text("Get Started")
+}
+
+@Composable
+private fun WelcomeHighlightRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    text: String
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp)
+        )
+        Text(text, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -195,54 +400,154 @@ private fun ChooseProviderStep(
     onBack: () -> Unit
 ) {
     Text("Choose Storage Provider", style = MaterialTheme.typography.headlineMedium)
+    Text(
+        "Connect any private S3-compatible bucket you own.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
     ProviderGuides.all().forEach { guide ->
-        Card(modifier = Modifier.fillMaxWidth(), onClick = { onSelect(guide.preset) }) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                val badge = if (guide.recommended) " (Recommended)" else ""
-                Text(guide.preset.displayName + badge, style = MaterialTheme.typography.titleMedium)
-                Text(guide.subtitle, style = MaterialTheme.typography.bodySmall)
+        val compatibleNote = when (guide.preset) {
+            ProviderPreset.CLOUDFLARE_R2 -> "Compatible with Cloudflare R2"
+            ProviderPreset.AWS_S3 -> "Compatible with Amazon S3"
+            ProviderPreset.BACKBLAZE_B2 -> "Compatible with Backblaze B2 S3 API"
+            ProviderPreset.CUSTOM_S3 -> "Self-hosted MinIO, Ceph, or custom S3"
+        }
+        TonalCard(
+            modifier = Modifier.fillMaxWidth(),
+            onClick = { onSelect(guide.preset) }
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                ProviderLogoBadge(guide.preset)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(guide.preset.displayName, style = MaterialTheme.typography.titleMedium)
+                        if (guide.recommended) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer
+                            ) {
+                                Text(
+                                    "Recommended",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        compatibleNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        guide.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
-    TextButton(onClick = onBack) { Text("Back") }
+    TextButton(onClick = onBack) {
+        Icon(Icons.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(4.dp))
+        Text("Back")
+    }
 }
 
 @Composable
 private fun ProviderGuideStep(
     guide: ProviderSetupGuide,
     onContinue: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onShowSnackbar: (String) -> Unit
 ) {
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
-    Text("${guide.preset.displayName} Setup Guide", style = MaterialTheme.typography.headlineMedium)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        ProviderLogoBadge(guide.preset)
+        Column {
+            Text("${guide.preset.displayName} Setup", style = MaterialTheme.typography.headlineMedium)
+            Text(
+                guide.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+
     guide.cards.forEachIndexed { idx, card ->
-        Card(modifier = Modifier.fillMaxWidth()) {
+        TonalCard(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = "${idx + 1}. ${card.title}",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            "${idx + 1}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                    Text(card.title, style = MaterialTheme.typography.titleMedium)
+                }
                 card.bullets.forEach { bullet ->
                     Text(
                         text = "• $bullet",
-                        style = MaterialTheme.typography.bodyMedium
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 card.warningNote?.let { warning ->
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "⚠ $warning",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(10.dp)
-                        )
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = warning,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
                 }
             }
@@ -250,33 +555,53 @@ private fun ProviderGuideStep(
     }
 
     if (guide.optionalJsonSnippet != null) {
-        Card(modifier = Modifier.fillMaxWidth()) {
+        TonalCard(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
                     text = guide.optionalJsonSnippetTitle ?: "Policy JSON",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
+                    style = MaterialTheme.typography.titleSmall
                 )
-                Text(
-                    text = guide.optionalJsonSnippet,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace
-                )
-                OutlinedButton(
-                    onClick = { clipboard.setText(AnnotatedString(guide.optionalJsonSnippet)) },
-                    modifier = Modifier.fillMaxWidth()
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest
                 ) {
+                    Text(
+                        text = guide.optionalJsonSnippet,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(guide.optionalJsonSnippet))
+                        onShowSnackbar("IAM policy copied")
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text("Copy IAM Policy")
                 }
             }
         }
     }
 
-    Button(onClick = onContinue, modifier = Modifier.fillMaxWidth()) { Text("Enter Credentials") }
-    TextButton(onClick = onBack) { Text("Back") }
+    Button(
+        onClick = onContinue,
+        modifier = Modifier.fillMaxWidth().height(50.dp),
+        shape = RoundedCornerShape(14.dp)
+    ) { Text("Enter Credentials") }
+    TextButton(onClick = onBack) {
+        Icon(Icons.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(4.dp))
+        Text("Back")
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -290,7 +615,13 @@ private fun CredentialsStep(
         mutableStateOf(state.selectedPreset == ProviderPreset.CUSTOM_S3)
     }
 
-    Text("${state.selectedPreset.displayName} Credentials", style = MaterialTheme.typography.headlineMedium)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        ProviderLogoBadge(state.selectedPreset)
+        Text("${state.selectedPreset.displayName} Credentials", style = MaterialTheme.typography.headlineMedium)
+    }
 
     when (state.selectedPreset) {
         ProviderPreset.BACKBLAZE_B2 -> {
@@ -425,7 +756,7 @@ private fun CredentialsStep(
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .menuAnchor(MenuAnchorType.PrimaryEditable)
+                        .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable)
                 )
                 ExposedDropdownMenu(
                     expanded = regionExpanded,
@@ -523,12 +854,18 @@ private fun CredentialsStep(
         AddressingStyleChips(state, controller)
     } else {
         TextButton(onClick = { showAdvanced = !showAdvanced }) {
+            Icon(
+                imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(4.dp))
             Text(if (showAdvanced) "Hide Advanced" else "Advanced")
         }
         if (showAdvanced) {
-            Card(modifier = Modifier.fillMaxWidth()) {
+            TonalCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
-                    modifier = Modifier.padding(12.dp),
+                    modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text("Addressing Style", style = MaterialTheme.typography.labelLarge)
@@ -547,11 +884,27 @@ private fun CredentialsStep(
         }
     }
 
-    Button(onClick = onTestConnection, enabled = !state.isLoading, modifier = Modifier.fillMaxWidth()) {
-        if (state.isLoading) CircularProgressIndicator(modifier = Modifier.height(18.dp))
-        else Text("Test Connection")
+    Button(
+        onClick = onTestConnection,
+        enabled = !state.isLoading,
+        modifier = Modifier.fillMaxWidth().height(50.dp),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        if (state.isLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.onPrimary
+            )
+        } else {
+            Text("Test Connection")
+        }
     }
-    TextButton(onClick = { controller.goBack() }) { Text("Back") }
+    TextButton(onClick = { controller.goBack() }) {
+        Icon(Icons.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(4.dp))
+        Text("Back")
+    }
 }
 
 @Composable
@@ -583,7 +936,8 @@ private fun NewVaultPassphraseStep(
     Text("Create Vault Passphrase", style = MaterialTheme.typography.headlineMedium)
     Text(
         "No existing vault found. Your passphrase encrypts your Master Key locally on this device.",
-        style = MaterialTheme.typography.bodyMedium
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
     )
     OutlinedTextField(
         value = state.credentialManagerId(),
@@ -619,10 +973,18 @@ private fun NewVaultPassphraseStep(
             onCreateVault()
         },
         enabled = !state.isLoading,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().height(50.dp),
+        shape = RoundedCornerShape(14.dp)
     ) {
-        if (state.isLoading) CircularProgressIndicator(modifier = Modifier.height(18.dp))
-        else Text("Initialize Encrypted Vault")
+        if (state.isLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.onPrimary
+            )
+        } else {
+            Text("Initialize Encrypted Vault")
+        }
     }
     TextButton(onClick = {
         autofillManager?.cancel()
@@ -633,33 +995,67 @@ private fun NewVaultPassphraseStep(
 @Composable
 private fun RecoveryWordsDisplayStep(
     words: List<String>,
-    onContinue: () -> Unit
+    onContinue: () -> Unit,
+    onShowSnackbar: (String) -> Unit
 ) {
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     Text("24-Word Recovery Key", style = MaterialTheme.typography.headlineMedium)
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Text(
-            "Write these 24 words on paper and store them offline. Do NOT save them in the same Google account as your passphrase.",
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.tertiaryContainer
+    ) {
+        Row(
             modifier = Modifier.padding(12.dp),
-            style = MaterialTheme.typography.bodyMedium
-        )
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Icon(
+                Icons.Rounded.WarningAmber,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                "Write these 24 words on paper and store them offline. Do NOT save them in the same Google account as your passphrase.",
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
     }
     words.chunked(2).forEachIndexed { rowIdx, pair ->
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             pair.forEachIndexed { colIdx, word ->
                 val num = rowIdx * 2 + colIdx + 1
-                Card(modifier = Modifier.weight(1f)) {
-                    Text("$num. $word", modifier = Modifier.padding(10.dp))
+                TonalCard(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "$num. $word",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(10.dp)
+                    )
                 }
             }
         }
     }
     OutlinedButton(
-        onClick = { clipboard.setText(AnnotatedString(words.joinToString(" "))) },
-        modifier = Modifier.fillMaxWidth()
-    ) { Text("Copy Recovery Phrase Manually") }
-    Button(onClick = onContinue, modifier = Modifier.fillMaxWidth()) {
+        onClick = {
+            clipboard.setText(AnnotatedString(words.joinToString(" ")))
+            onShowSnackbar("Recovery phrase copied")
+        },
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("Copy Recovery Phrase Manually")
+    }
+    Button(
+        onClick = onContinue,
+        modifier = Modifier.fillMaxWidth().height(50.dp),
+        shape = RoundedCornerShape(14.dp)
+    ) {
         Text("I Wrote It Down — Verify 3 Words")
     }
 }
@@ -681,7 +1077,8 @@ private fun RecoveryWordsVerifyStep(
     }
     Button(
         onClick = { controller.verifySelectedRecoveryWords() },
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().height(50.dp),
+        shape = RoundedCornerShape(14.dp)
     ) { Text("Verify & Continue") }
     TextButton(onClick = { controller.goBack() }) { Text("Back to Recovery Words") }
 }
@@ -692,26 +1089,31 @@ private fun NewVaultDefaultsStep(
     controller: OnboardingController
 ) {
     Text("Backup & Sync Defaults", style = MaterialTheme.typography.headlineMedium)
-    ToggleRow("Back up DCIM/Camera → Main", state.backupCameraEnabled) {
-        controller.updateDefaults(backupCameraEnabled = it)
-    }
-    ToggleRow("Back up Screenshots", state.backupScreenshotsEnabled) {
-        controller.updateDefaults(backupScreenshotsEnabled = it)
-    }
-    ToggleRow("Include Videos", state.includeVideos) {
-        controller.updateDefaults(includeVideos = it)
-    }
-    ToggleRow("Wi-Fi only (recommended)", state.networkConstraint == NetworkConstraint.WIFI_ONLY) {
-        controller.updateDefaults(
-            networkConstraint = if (it) NetworkConstraint.WIFI_ONLY else NetworkConstraint.WIFI_AND_MOBILE
-        )
-    }
-    ToggleRow("Enable Biometric App Lock", state.biometricLockEnabled) {
-        controller.updateDefaults(biometricLockEnabled = it)
+    TonalCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ToggleRow("Back up DCIM/Camera → Main", state.backupCameraEnabled) {
+                controller.updateDefaults(backupCameraEnabled = it)
+            }
+            ToggleRow("Back up Screenshots", state.backupScreenshotsEnabled) {
+                controller.updateDefaults(backupScreenshotsEnabled = it)
+            }
+            ToggleRow("Include Videos", state.includeVideos) {
+                controller.updateDefaults(includeVideos = it)
+            }
+            ToggleRow("Wi-Fi only (recommended)", state.networkConstraint == NetworkConstraint.WIFI_ONLY) {
+                controller.updateDefaults(
+                    networkConstraint = if (it) NetworkConstraint.WIFI_ONLY else NetworkConstraint.WIFI_AND_MOBILE
+                )
+            }
+            ToggleRow("Enable Biometric App Lock", state.biometricLockEnabled) {
+                controller.updateDefaults(biometricLockEnabled = it)
+            }
+        }
     }
     Button(
         onClick = { controller.finishNewVaultOnboarding() },
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().height(50.dp),
+        shape = RoundedCornerShape(14.dp)
     ) { Text("Enter Dashboard") }
 }
 
@@ -747,7 +1149,11 @@ private fun ExistingVaultUnlockStep(
                 .fillMaxWidth()
                 .semantics { contentType = ContentType.Password }
         )
-        OutlinedButton(onClick = onUseSavedPassphrase, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(
+            onClick = onUseSavedPassphrase,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        ) {
             Text("Use Saved Passphrase")
         }
     } else {
@@ -760,11 +1166,27 @@ private fun ExistingVaultUnlockStep(
         )
     }
 
-    Button(onClick = onUnlock, enabled = !state.isLoading, modifier = Modifier.fillMaxWidth()) {
-        if (state.isLoading) CircularProgressIndicator(modifier = Modifier.height(18.dp))
-        else Text("Unlock & Hydrate Vault")
+    Button(
+        onClick = onUnlock,
+        enabled = !state.isLoading,
+        modifier = Modifier.fillMaxWidth().height(50.dp),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        if (state.isLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.onPrimary
+            )
+        } else {
+            Text("Unlock & Hydrate Vault")
+        }
     }
-    TextButton(onClick = { controller.goBack() }) { Text("Back") }
+    TextButton(onClick = { controller.goBack() }) {
+        Icon(Icons.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(4.dp))
+        Text("Back")
+    }
 }
 
 @Composable
@@ -773,13 +1195,22 @@ private fun ExistingVaultRulesConfirmStep(
     controller: OnboardingController
 ) {
     Text("Vault Restored", style = MaterialTheme.typography.headlineMedium)
-    Text("Hydrated ${state.restoredFileCount} files from your bucket.")
-    ToggleRow("Enable automatic backups on this device?", state.enableAutoBackupOnNewDevice) {
-        controller.updateDefaults(enableAutoBackupOnNewDevice = it)
+    Text(
+        "Hydrated ${state.restoredFileCount} files from your bucket.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    TonalCard(modifier = Modifier.fillMaxWidth()) {
+        Box(modifier = Modifier.padding(14.dp)) {
+            ToggleRow("Enable automatic backups on this device?", state.enableAutoBackupOnNewDevice) {
+                controller.updateDefaults(enableAutoBackupOnNewDevice = it)
+            }
+        }
     }
     Button(
         onClick = { controller.finishExistingVaultOnboarding() },
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().height(50.dp),
+        shape = RoundedCornerShape(14.dp)
     ) { Text("Enter Dashboard") }
 }
 
@@ -794,7 +1225,7 @@ private fun ToggleRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(label, modifier = Modifier.weight(1f))
+        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

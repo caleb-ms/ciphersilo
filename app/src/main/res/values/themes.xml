@@ -1,3 +1,5 @@
 <resources>
-    <style name="Theme.CipherSilo" parent="android:Theme.Material.NoActionBar" />
+    <style name="Theme.CipherSilo" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F5F8F7</item>
+    </style>
 </resources>

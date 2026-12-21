@@ -17,6 +17,7 @@ import com.calebms.ciphersilo.core.model.MasterKey
 import com.calebms.ciphersilo.core.model.PassphraseStrength
 import com.calebms.ciphersilo.core.model.StorageProvider
 import com.calebms.ciphersilo.core.model.SyncPreferences
+import com.calebms.ciphersilo.core.model.ThemeMode
 import com.calebms.ciphersilo.core.model.UsageSummary
 import com.calebms.ciphersilo.core.storage.OkHttpS3StorageProvider
 import com.calebms.ciphersilo.core.sync.AndroidMediaStoreScanner
@@ -395,6 +396,24 @@ class AppContainer(context: Context) {
     private suspend fun countActiveLocalFiles(): Int =
         localStore.getAllFileRecordsIncludingDeleted().count { !it.file.isDeleted }
 
+    private val uiPrefs = appContext.getSharedPreferences("ciphersilo_ui_prefs", Context.MODE_PRIVATE)
+    private val _themeMode = MutableStateFlow(loadThemeMode())
+    val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
+
+    fun setThemeMode(mode: ThemeMode) {
+        uiPrefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
+        _themeMode.value = mode
+    }
+
+    private fun loadThemeMode(): ThemeMode {
+        val raw = uiPrefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)
+        return ThemeMode.entries.firstOrNull { it.name == raw } ?: ThemeMode.SYSTEM
+    }
+
     private fun deviceFriendlyName(): String =
         "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Android Device" }
+
+    companion object {
+        private const val KEY_THEME_MODE = "theme_mode"
+    }
 }
