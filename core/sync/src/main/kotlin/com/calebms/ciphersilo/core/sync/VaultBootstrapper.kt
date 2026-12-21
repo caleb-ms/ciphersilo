@@ -1,0 +1,261 @@
+package com.calebms.ciphersilo.core.sync
+
+import com.calebms.ciphersilo.core.database.EncryptedPreferenceStore
+import com.calebms.ciphersilo.core.database.VaultLocalStore
+import com.calebms.ciphersilo.core.model.BackupRule
+import com.calebms.ciphersilo.core.model.BucketConfig
+import com.calebms.ciphersilo.core.model.CipherSiloError
+import com.calebms.ciphersilo.core.model.CipherSiloResult
+import com.calebms.ciphersilo.core.model.ConnectionProbeResult
+import com.calebms.ciphersilo.core.model.CryptoConstants
+import com.calebms.ciphersilo.core.model.CryptoEngine
+import com.calebms.ciphersilo.core.model.DeviceProfile
+import com.calebms.ciphersilo.core.model.MasterKey
+import com.calebms.ciphersilo.core.model.StorageProvider
+import com.calebms.ciphersilo.core.model.SyncPreferences
+import com.calebms.ciphersilo.core.model.VaultEnvelopeSummary
+import com.calebms.ciphersilo.core.model.VaultFolder
+import java.io.ByteArrayInputStream
+import java.nio.charset.StandardCharsets
+import java.util.UUID
+
+data class VaultInitOutcome(
+    val summary: VaultEnvelopeSummary,
+    val masterKey: MasterKey,
+    val recoveryMnemonicWords: List<String>,
+    val mainRootFolder: VaultFolder
+)
+
+data class VaultUnlockOutcome(
+    val summary: VaultEnvelopeSummary,
+    val masterKey: MasterKey,
+    val pullSummary: PullSummary
+)
+
+/**
+ * Orchestrates vault detection (`HEAD vault.json`), safe initialization (refusing to overwrite
+ * an existing vault), unlocking via passphrase or 24-word BIP39 recovery key, full bucket
+ * hydration, and device profile publishing.
+ *
+ * Security invariant: never logs passphrases, BIP39 words, API keys, or unwrapped keys.
+ */
+class VaultBootstrapper(
+    private val storage: StorageProvider,
+    private val crypto: CryptoEngine,
+    private val localStore: VaultLocalStore,
+    private val secretStore: EncryptedPreferenceStore,
+    private val appVersion: String = "0.1.0",
+    private val clockEpochMs: () -> Long = System::currentTimeMillis
+) {
+
+    suspend fun probeBucket(): CipherSiloResult<ConnectionProbeResult> {
+        val probe = when (val result = storage.probeBucket()) {
+            is CipherSiloResult.Success -> result.value
+            is CipherSiloResult.Failure -> return result
+        }
+        if (!probe.existingVaultDetected) {
+            return CipherSiloResult.Success(probe)
+        }
+        val vaultJson = when (val fetched = downloadVaultJson()) {
+            is CipherSiloResult.Success -> fetched.value
+            is CipherSiloResult.Failure -> return fetched
+        }
+        val summary = when (val parsed = crypto.parseVaultSummary(vaultJson)) {
+            is CipherSiloResult.Success -> parsed.value
+            is CipherSiloResult.Failure -> return parsed
+        }
+        return CipherSiloResult.Success(probe.copy(vaultEnvelopeSummary = summary))
+    }
+
+    suspend fun initializeNewVault(
+        config: BucketConfig,
+        passphrase: CharArray,
+        deviceFriendlyName: String,
+        initialBackupRules: List<BackupRule>,
+        syncPreferences: SyncPreferences
+    ): CipherSiloResult<VaultInitOutcome> {
+        // Hard safety guard: never overwrite an existing vault.json.
+        when (val existingHead = storage.headObject(CryptoConstants.VAULT_METADATA_KEY)) {
+            is CipherSiloResult.Failure -> return existingHead
+            is CipherSiloResult.Success -> if (existingHead.value != null) {
+                return CipherSiloResult.Failure(CipherSiloError.VaultError.AlreadyExists)
+            }
+        }
+
+        val now = clockEpochMs()
+        val vaultId = UUID.randomUUID().toString()
+        val init = when (val created = crypto.createVaultEnvelope(vaultId, passphrase, now)) {
+            is CipherSiloResult.Success -> created.value
+            is CipherSiloResult.Failure -> return created
+        }
+
+        val vaultBytes = init.vaultJsonUtf8.toByteArray(StandardCharsets.UTF_8)
+        when (val put = storage.putObject(
+            key = CryptoConstants.VAULT_METADATA_KEY,
+            contentLength = vaultBytes.size.toLong(),
+            contentType = "application/json"
+        ) { ByteArrayInputStream(vaultBytes) }) {
+            is CipherSiloResult.Success -> Unit
+            is CipherSiloResult.Failure -> {
+                init.masterKey.close()
+                return put
+            }
+        }
+
+        val deviceId = secretStore.getOrCreateDeviceId()
+        val syncEngine = JournalSyncEngine(
+            storage = storage,
+            crypto = crypto,
+            localStore = localStore,
+            localDeviceId = deviceId,
+            clockEpochMs = clockEpochMs
+        )
+        val mainRoot = VaultFolder(
+            folderId = MAIN_ROOT_FOLDER_ID,
+            parentId = null,
+            name = "Main",
+            isMainRoot = true,
+            createdAtEpochMs = now,
+            updatedAtEpochMs = now,
+            isDeleted = false,
+            modifiedByDeviceId = deviceId
+        )
+        syncEngine.recordLocalFolderMutation(mainRoot)
+
+        when (val flushed = syncEngine.flushPendingJournal(init.masterKey)) {
+            is CipherSiloResult.Success -> Unit
+            is CipherSiloResult.Failure -> {
+                init.masterKey.close()
+                return flushed
+            }
+        }
+
+        val profile = DeviceProfile(
+            deviceId = deviceId,
+            friendlyName = deviceFriendlyName,
+            appVersion = appVersion,
+            lastSyncEpochMs = now
+        )
+        when (val pub = syncEngine.publishDeviceProfile(init.masterKey, profile)) {
+            is CipherSiloResult.Success -> Unit
+            is CipherSiloResult.Failure -> {
+                init.masterKey.close()
+                return pub
+            }
+        }
+
+        for (rule in initialBackupRules) {
+            localStore.upsertBackupRule(rule)
+        }
+        secretStore.saveBucketConfig(config)
+        secretStore.saveSyncPreferences(syncPreferences)
+        secretStore.saveCachedMasterKey(init.masterKey)
+
+        return CipherSiloResult.Success(
+            VaultInitOutcome(
+                summary = init.summary,
+                masterKey = init.masterKey,
+                recoveryMnemonicWords = init.recoveryMnemonicWords,
+                mainRootFolder = mainRoot
+            )
+        )
+    }
+
+    suspend fun unlockWithPassphrase(
+        config: BucketConfig,
+        passphrase: CharArray,
+        deviceFriendlyName: String
+    ): CipherSiloResult<VaultUnlockOutcome> = unlockInternal(
+        config = config,
+        deviceFriendlyName = deviceFriendlyName
+    ) { vaultJson -> crypto.unlockWithPassphrase(vaultJson, passphrase) }
+
+    suspend fun unlockWithRecoveryKey(
+        config: BucketConfig,
+        mnemonicWords: List<String>,
+        deviceFriendlyName: String
+    ): CipherSiloResult<VaultUnlockOutcome> = unlockInternal(
+        config = config,
+        deviceFriendlyName = deviceFriendlyName
+    ) { vaultJson -> crypto.unlockWithRecoveryKey(vaultJson, mnemonicWords) }
+
+    private suspend fun unlockInternal(
+        config: BucketConfig,
+        deviceFriendlyName: String,
+        unwrap: (String) -> CipherSiloResult<MasterKey>
+    ): CipherSiloResult<VaultUnlockOutcome> {
+        val vaultJson = when (val fetched = downloadVaultJson()) {
+            is CipherSiloResult.Success -> fetched.value
+            is CipherSiloResult.Failure -> return fetched
+        }
+        val summary = when (val parsed = crypto.parseVaultSummary(vaultJson)) {
+            is CipherSiloResult.Success -> parsed.value
+            is CipherSiloResult.Failure -> return parsed
+        }
+        val masterKey = when (val unwrapped = unwrap(vaultJson)) {
+            is CipherSiloResult.Success -> unwrapped.value
+            is CipherSiloResult.Failure -> return unwrapped
+        }
+
+        val deviceId = secretStore.getOrCreateDeviceId()
+        val syncEngine = JournalSyncEngine(
+            storage = storage,
+            crypto = crypto,
+            localStore = localStore,
+            localDeviceId = deviceId,
+            clockEpochMs = clockEpochMs
+        )
+        val pullSummary = when (val rebuilt = syncEngine.rebuildLocalIndexFromBucket(masterKey)) {
+            is CipherSiloResult.Success -> rebuilt.value
+            is CipherSiloResult.Failure -> {
+                masterKey.close()
+                return rebuilt
+            }
+        }
+
+        val profile = DeviceProfile(
+            deviceId = deviceId,
+            friendlyName = deviceFriendlyName,
+            appVersion = appVersion,
+            lastSyncEpochMs = clockEpochMs()
+        )
+        when (val pub = syncEngine.publishDeviceProfile(masterKey, profile)) {
+            is CipherSiloResult.Success -> Unit
+            is CipherSiloResult.Failure -> {
+                masterKey.close()
+                return pub
+            }
+        }
+
+        secretStore.saveBucketConfig(config)
+        secretStore.saveCachedMasterKey(masterKey)
+
+        return CipherSiloResult.Success(
+            VaultUnlockOutcome(
+                summary = summary,
+                masterKey = masterKey,
+                pullSummary = pullSummary
+            )
+        )
+    }
+
+    private suspend fun downloadVaultJson(): CipherSiloResult<String> {
+        return when (val head = storage.headObject(CryptoConstants.VAULT_METADATA_KEY)) {
+            is CipherSiloResult.Failure -> return head
+            is CipherSiloResult.Success -> if (head.value == null) {
+                return CipherSiloResult.Failure(CipherSiloError.VaultError.NotFound)
+            } else {
+                when (val get = storage.getObject(CryptoConstants.VAULT_METADATA_KEY)) {
+                    is CipherSiloResult.Success -> CipherSiloResult.Success(
+                        get.value.use { it.readBytes().toString(StandardCharsets.UTF_8) }
+                    )
+                    is CipherSiloResult.Failure -> get
+                }
+            }
+        }
+    }
+
+    companion object {
+        const val MAIN_ROOT_FOLDER_ID = "main-root"
+    }
+}
