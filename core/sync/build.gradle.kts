@@ -31,6 +31,8 @@ dependencies {
     implementation(project(":core:crypto"))
     implementation(project(":core:storage"))
     implementation(project(":core:database"))
+    implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.commons.codec)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.serialization.json)
 

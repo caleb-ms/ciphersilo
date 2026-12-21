@@ -1,0 +1,446 @@
+package com.calebms.ciphersilo.core.sync
+
+import com.calebms.ciphersilo.core.database.VaultLocalStore
+import com.calebms.ciphersilo.core.model.CipherSiloError
+import com.calebms.ciphersilo.core.model.CipherSiloResult
+import com.calebms.ciphersilo.core.model.CryptoConstants
+import com.calebms.ciphersilo.core.model.CryptoEngine
+import com.calebms.ciphersilo.core.model.DeviceProfile
+import com.calebms.ciphersilo.core.model.LocalPresenceState
+import com.calebms.ciphersilo.core.model.MasterKey
+import com.calebms.ciphersilo.core.model.StorageProvider
+import com.calebms.ciphersilo.core.model.SyncPreferences
+import com.calebms.ciphersilo.core.model.SyncState
+import com.calebms.ciphersilo.core.model.TransferDirection
+import com.calebms.ciphersilo.core.model.TransferStatus
+import com.calebms.ciphersilo.core.model.TransferTask
+import com.calebms.ciphersilo.core.model.VaultFile
+import com.calebms.ciphersilo.core.storage.MultipartCheckpoint
+import com.calebms.ciphersilo.core.storage.MultipartCheckpointListener
+import com.calebms.ciphersilo.core.storage.ResumableMultipartUploader
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import org.apache.commons.codec.digest.Blake3
+import java.io.InputStream
+import java.util.UUID
+
+@Serializable
+data class UploadCheckpointDto(
+    val blobId: String,
+    val encryptedDekBase64: String,
+    val encryptedSizeBytes: Long,
+    val contentHashHex: String,
+    val displayName: String,
+    val mimeType: String,
+    val plainSizeBytes: Long,
+    val originalCreatedAtEpochMs: Long,
+    val uploadId: String? = null,
+    val completedParts: Map<Int, String> = emptyMap()
+)
+
+data class BackupCycleReport(
+    val reconciledMissingLocal: Int,
+    val deduplicatedCount: Int,
+    val uploadedCount: Int,
+    val flushedJournalSeq: Long?,
+    val createdSnapshotKey: String?
+)
+
+fun interface PreflightConstraintChecker {
+    /** Returns a [CipherSiloError] if network/charging/disk constraints block syncing, or `null` to proceed. */
+    fun check(prefs: SyncPreferences): CipherSiloError?
+}
+
+/**
+ * Orchestrates Flow D (Background Auto-Backup Engine):
+ * 1. Pre-flight guards (Mutex preventing parallel syncs, constraint checks).
+ * 2. Pull remote snapshots/journals first.
+ * 3. Reconcile local files (local deletion transitions to `CLOUD_ONLY` — NEVER deletes cloud backups!).
+ * 4. Incremental rule scan + streaming BLAKE3 deduplication + enqueue into `transfer_queue`.
+ * 5. Resumable streaming upload (`CSL1` + ~8 MiB multipart parts checkpointing ETags per part).
+ * 6. Single batched journal flush per cycle + snapshot compaction if threshold reached.
+ */
+class BackupPipelineEngine(
+    private val storage: StorageProvider,
+    private val crypto: CryptoEngine,
+    private val localStore: VaultLocalStore,
+    private val mediaSource: LocalMediaSource,
+    private val localDeviceId: String,
+    private val deviceFriendlyName: String,
+    private val appVersion: String = "0.1.0",
+    private val compactionThreshold: Int = JournalSyncEngine.DEFAULT_COMPACTION_THRESHOLD,
+    private val constraintChecker: PreflightConstraintChecker = PreflightConstraintChecker { null },
+    private val uploader: ResumableMultipartUploader = ResumableMultipartUploader(),
+    private val clockEpochMs: () -> Long = System::currentTimeMillis
+) {
+    private val syncMutex = Mutex()
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val journalEngine = JournalSyncEngine(
+        storage = storage,
+        crypto = crypto,
+        localStore = localStore,
+        localDeviceId = localDeviceId,
+        compactionThreshold = compactionThreshold,
+        clockEpochMs = clockEpochMs
+    )
+
+    private val _syncState = MutableStateFlow(SyncState())
+    val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
+
+    suspend fun runBackupCycle(
+        masterKey: MasterKey,
+        preferences: SyncPreferences,
+        onAfterPartCheckpoint: (suspend (partNumber: Int) -> Unit)? = null
+    ): CipherSiloResult<BackupCycleReport> {
+        constraintChecker.check(preferences)?.let { err ->
+            _syncState.update { it.copy(statusMessage = err.message, lastError = err) }
+            return CipherSiloResult.Failure(err)
+        }
+        if (!syncMutex.tryLock()) {
+            return CipherSiloResult.Failure(CipherSiloError.SyncError.SyncAlreadyRunning)
+        }
+
+        return try {
+            _syncState.update { it.copy(isSyncing = true, statusMessage = "Pulling remote changes...", lastError = null) }
+
+            // 1. Pull first.
+            val pull = when (val p = journalEngine.pullRemoteChanges(masterKey)) {
+                is CipherSiloResult.Success -> p.value
+                is CipherSiloResult.Failure -> {
+                    _syncState.update { it.copy(isSyncing = false, statusMessage = p.error.message, lastError = p.error) }
+                    return p
+                }
+            }
+
+            // 2. Reconcile deleted local media (Hard Guardrail #3: local delete NEVER propagates!).
+            _syncState.update { it.copy(statusMessage = "Checking local media...") }
+            val reconciled = reconcileDeletedLocalFiles()
+
+            // 3. Incremental scan + streaming BLAKE3 dedup + enqueue new uploads.
+            val deduplicated = scanAndEnqueueRules(masterKey)
+
+            // 4. Resumable streaming upload queue execution.
+            val pendingUploads = localStore.getPendingTransfers()
+                .filter { it.direction == TransferDirection.UPLOAD }
+            _syncState.update { it.copy(activeUploads = pendingUploads.size, statusMessage = "Uploading encrypted files...") }
+
+            var uploadedCount = 0
+            for (task in pendingUploads) {
+                val uploadRes = processUploadTask(masterKey, task, onAfterPartCheckpoint)
+                when (uploadRes) {
+                    is CipherSiloResult.Success -> uploadedCount++
+                    is CipherSiloResult.Failure -> {
+                        _syncState.update {
+                            it.copy(
+                                isSyncing = false,
+                                activeUploads = 0,
+                                statusMessage = uploadRes.error.message,
+                                lastError = uploadRes.error
+                            )
+                        }
+                        return uploadRes
+                    }
+                }
+            }
+
+            // 5. Batched journal flush once per cycle (Hard Guardrail #6).
+            _syncState.update { it.copy(statusMessage = "Syncing encrypted index...") }
+            val flushedSeq = when (val flushed = journalEngine.flushPendingJournal(masterKey)) {
+                is CipherSiloResult.Success -> flushed.value
+                is CipherSiloResult.Failure -> {
+                    _syncState.update { it.copy(isSyncing = false, activeUploads = 0, statusMessage = flushed.error.message, lastError = flushed.error) }
+                    return flushed
+                }
+            }
+
+            // 6. Snapshot compaction if threshold reached.
+            val uncompacted = pull.uncompactedJournalCount + if (flushedSeq != null) 1 else 0
+            val snapshotKey = when (val comp = journalEngine.compactIfNeeded(masterKey, uncompacted)) {
+                is CipherSiloResult.Success -> comp.value
+                is CipherSiloResult.Failure -> {
+                    _syncState.update { it.copy(isSyncing = false, activeUploads = 0, statusMessage = comp.error.message, lastError = comp.error) }
+                    return comp
+                }
+            }
+
+            journalEngine.publishDeviceProfile(
+                masterKey,
+                DeviceProfile(
+                    deviceId = localDeviceId,
+                    friendlyName = deviceFriendlyName,
+                    appVersion = appVersion,
+                    lastSyncEpochMs = clockEpochMs()
+                )
+            )
+
+            _syncState.update {
+                it.copy(
+                    isSyncing = false,
+                    activeUploads = 0,
+                    lastSyncedAtEpochMs = clockEpochMs(),
+                    pendingJournalOps = 0,
+                    statusMessage = "Up to date",
+                    lastError = null
+                )
+            }
+
+            CipherSiloResult.Success(
+                BackupCycleReport(
+                    reconciledMissingLocal = reconciled,
+                    deduplicatedCount = deduplicated,
+                    uploadedCount = uploadedCount,
+                    flushedJournalSeq = flushedSeq,
+                    createdSnapshotKey = snapshotKey
+                )
+            )
+        } finally {
+            syncMutex.unlock()
+        }
+    }
+
+    private suspend fun reconcileDeletedLocalFiles(): Int {
+        var count = 0
+        val now = clockEpochMs()
+        for (record in localStore.getAllFileRecordsIncludingDeleted()) {
+            val file = record.file
+            if (file.isDeleted) continue
+            val uri = file.localUri ?: continue
+            if (file.localPresenceState != LocalPresenceState.LOCAL_AND_BACKED_UP) continue
+
+            if (!mediaSource.exists(uri)) {
+                // Local-only update: NEVER creates a tombstone and NEVER deletes remote blobs!
+                localStore.upsertFileRecord(
+                    record.copy(
+                        file = file.copy(
+                            localUri = null,
+                            localPresenceState = LocalPresenceState.CLOUD_ONLY,
+                            localLastCheckedAtEpochMs = now
+                        )
+                    )
+                )
+                count++
+            }
+        }
+        return count
+    }
+
+    private suspend fun scanAndEnqueueRules(masterKey: MasterKey): Int {
+        var deduplicated = 0
+        val existingQueueUris = localStore.getPendingTransfers()
+            .filter { it.direction == TransferDirection.UPLOAD }
+            .map { it.localUri }
+            .toMutableSet()
+        val now = clockEpochMs()
+
+        for (rule in localStore.getBackupRules().filter { it.enabled }) {
+            val candidates = mediaSource.scanRule(rule)
+            var maxModSec = rule.lastScanCursor?.toLongOrNull() ?: 0L
+
+            for (candidate in candidates) {
+                if (candidate.dateModifiedEpochSec > maxModSec) {
+                    maxModSec = candidate.dateModifiedEpochSec
+                }
+                if (candidate.localUri in existingQueueUris) continue
+
+                val hashHex = computeStreamingBlake3Hex { mediaSource.openInputStream(candidate.localUri) }
+                val existing = localStore.findActiveFileByContentHash(hashHex)
+                if (existing != null) {
+                    // Already backed up — mark local presence without re-uploading!
+                    val existingRec = localStore.getFileRecordById(existing.fileId)
+                    if (existingRec != null) {
+                        localStore.upsertFileRecord(
+                            existingRec.copy(
+                                file = existing.copy(
+                                    localUri = candidate.localUri,
+                                    localPresenceState = LocalPresenceState.LOCAL_AND_BACKED_UP,
+                                    localLastCheckedAtEpochMs = now
+                                )
+                            )
+                        )
+                    }
+                    deduplicated++
+                    continue
+                }
+
+                val fileId = UUID.randomUUID().toString()
+                val blobId = crypto.generateBlobId()
+                val wrappedDek = crypto.generateFileDek().use { dek ->
+                    when (val w = crypto.wrapFileDek(masterKey, fileId, blobId, dek)) {
+                        is CipherSiloResult.Success -> w.value
+                        is CipherSiloResult.Failure -> continue
+                    }
+                }
+                val encryptedSize = CryptoConstants.computeEncryptedBlobSize(candidate.sizeBytes)
+                val checkpoint = UploadCheckpointDto(
+                    blobId = blobId,
+                    encryptedDekBase64 = wrappedDek,
+                    encryptedSizeBytes = encryptedSize,
+                    contentHashHex = hashHex,
+                    displayName = candidate.displayName,
+                    mimeType = candidate.mimeType,
+                    plainSizeBytes = candidate.sizeBytes,
+                    originalCreatedAtEpochMs = candidate.dateAddedEpochMs
+                )
+                val task = TransferTask(
+                    taskId = UUID.randomUUID().toString(),
+                    direction = TransferDirection.UPLOAD,
+                    fileId = fileId,
+                    localUri = candidate.localUri,
+                    targetFolderId = rule.targetFolderId,
+                    status = TransferStatus.QUEUED,
+                    bytesTransferred = 0L,
+                    totalBytes = encryptedSize,
+                    retryCount = 0,
+                    s3MultipartUploadId = null,
+                    partCheckpointsJson = json.encodeToString(checkpoint),
+                    lastError = null,
+                    createdAtEpochMs = now
+                )
+                localStore.upsertTransferTask(task)
+                existingQueueUris.add(candidate.localUri)
+            }
+
+            if (maxModSec > (rule.lastScanCursor?.toLongOrNull() ?: 0L)) {
+                localStore.upsertBackupRule(rule.copy(lastScanCursor = maxModSec.toString()))
+            }
+        }
+        return deduplicated
+    }
+
+    private suspend fun processUploadTask(
+        masterKey: MasterKey,
+        task: TransferTask,
+        onAfterPartCheckpoint: (suspend (partNumber: Int) -> Unit)?
+    ): CipherSiloResult<Unit> {
+        val rawCheckpoint = task.partCheckpointsJson
+            ?: return CipherSiloResult.Failure(CipherSiloError.StorageError.IoFailure("Missing upload checkpoint metadata"))
+        var checkpoint = json.decodeFromString<UploadCheckpointDto>(rawCheckpoint)
+        val fileId = task.fileId ?: UUID.randomUUID().toString()
+        val blobKey = CryptoConstants.blobObjectKey(checkpoint.blobId)
+
+        var runningTask = task.copy(status = TransferStatus.RUNNING)
+        localStore.upsertTransferTask(runningTask)
+
+        val dek = when (val unwrapped = crypto.unwrapFileDek(masterKey, fileId, checkpoint.blobId, checkpoint.encryptedDekBase64)) {
+            is CipherSiloResult.Success -> unwrapped.value
+            is CipherSiloResult.Failure -> {
+                localStore.upsertTransferTask(runningTask.copy(status = TransferStatus.FAILED, lastError = unwrapped.error.message, retryCount = runningTask.retryCount + 1))
+                return unwrapped
+            }
+        }
+
+        val existingMultipart = if (checkpoint.uploadId != null) {
+            MultipartCheckpoint(checkpoint.uploadId!!, checkpoint.completedParts)
+        } else {
+            null
+        }
+
+        val uploadResult = dek.use { fileDek ->
+            val encStream = EncryptingBlobInputStream(
+                crypto = crypto,
+                blobId = checkpoint.blobId,
+                fileDek = fileDek,
+                plaintextInput = mediaSource.openInputStream(task.localUri)
+            )
+            encStream.use { stream ->
+                uploader.uploadEncryptedBlob(
+                    storage = storage,
+                    key = blobKey,
+                    totalEncryptedSize = checkpoint.encryptedSizeBytes,
+                    encryptedStream = stream,
+                    existingCheckpoint = existingMultipart,
+                    listener = object : MultipartCheckpointListener {
+                        override suspend fun onUploadInitiated(uploadId: String) {
+                            checkpoint = checkpoint.copy(uploadId = uploadId)
+                            runningTask = runningTask.copy(
+                                s3MultipartUploadId = uploadId,
+                                partCheckpointsJson = json.encodeToString(checkpoint)
+                            )
+                            localStore.upsertTransferTask(runningTask)
+                        }
+
+                        override suspend fun onPartUploaded(partNumber: Int, etag: String) {
+                            val updatedParts = checkpoint.completedParts + (partNumber to etag)
+                            checkpoint = checkpoint.copy(completedParts = updatedParts)
+                            val approxBytes = minOf(
+                                checkpoint.encryptedSizeBytes,
+                                updatedParts.size.toLong() * ResumableMultipartUploader.FIRST_PART_MAX_BYTES.toLong()
+                            )
+                            runningTask = runningTask.copy(
+                                bytesTransferred = approxBytes,
+                                partCheckpointsJson = json.encodeToString(checkpoint)
+                            )
+                            localStore.upsertTransferTask(runningTask)
+                            onAfterPartCheckpoint?.invoke(partNumber)
+                        }
+                    }
+                )
+            }
+        }
+
+        return when (uploadResult) {
+            is CipherSiloResult.Success -> {
+                val now = clockEpochMs()
+                journalEngine.recordLocalFileMutation(
+                    VaultFile(
+                        fileId = fileId,
+                        folderId = task.targetFolderId,
+                        blobId = checkpoint.blobId,
+                        encryptedDekBase64 = checkpoint.encryptedDekBase64,
+                        displayName = checkpoint.displayName,
+                        mimeType = checkpoint.mimeType,
+                        plainSizeBytes = checkpoint.plainSizeBytes,
+                        encryptedSizeBytes = checkpoint.encryptedSizeBytes,
+                        chunkSizeBytes = CryptoConstants.PLAINTEXT_CHUNK_SIZE_BYTES,
+                        contentHashHex = checkpoint.contentHashHex,
+                        originalCreatedAtEpochMs = checkpoint.originalCreatedAtEpochMs,
+                        updatedAtEpochMs = now,
+                        isDeleted = false,
+                        localUri = task.localUri,
+                        localPresenceState = LocalPresenceState.LOCAL_AND_BACKED_UP,
+                        localLastCheckedAtEpochMs = now
+                    )
+                )
+                localStore.upsertTransferTask(
+                    runningTask.copy(
+                        status = TransferStatus.COMPLETED,
+                        bytesTransferred = checkpoint.encryptedSizeBytes,
+                        lastError = null
+                    )
+                )
+                CipherSiloResult.Success(Unit)
+            }
+            is CipherSiloResult.Failure -> {
+                localStore.upsertTransferTask(
+                    runningTask.copy(
+                        status = TransferStatus.FAILED,
+                        lastError = uploadResult.error.message,
+                        retryCount = runningTask.retryCount + 1
+                    )
+                )
+                uploadResult
+            }
+        }
+    }
+
+    private fun computeStreamingBlake3Hex(openStream: () -> InputStream): String {
+        val hasher = Blake3.initHash()
+        val buf = ByteArray(256 * 1024)
+        openStream().use { input ->
+            while (true) {
+                val read = input.read(buf)
+                if (read == -1) break
+                if (read == buf.size) hasher.update(buf) else hasher.update(buf, 0, read)
+            }
+        }
+        val digest = ByteArray(32)
+        hasher.doFinalize(digest)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+}
