@@ -12,6 +12,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 
+enum class SyncFrequencyOption(
+    val label: String,
+    val intervalMinutes: Long?,
+    val note: String?
+) {
+    HOURLY("Every 1 hour", 60L, "Uses more battery & data"),
+    EVERY_6_HOURS("Every 6 hours", 360L, "Recommended default"),
+    DAILY("Every 24 hours", 1440L, null),
+    MANUAL("Manual only", null, "Disables scheduled background sync")
+}
+
 interface SettingsGateway {
     fun bucketSummary(): String
     suspend fun changePassphrase(newPassphrase: CharArray): CipherSiloResult<Unit>
@@ -59,6 +70,14 @@ class SettingsController(
     suspend fun toggleBiometricLock(enabled: Boolean) {
         val current = prefsGateway.observePreferences().first()
         prefsGateway.updatePreferences(current.copy(biometricLockEnabled = enabled))
+    }
+
+    suspend fun updateSyncFrequency(intervalMinutes: Long?) {
+        val current = prefsGateway.observePreferences().first()
+        prefsGateway.updatePreferences(current.copy(periodicIntervalMinutes = intervalMinutes))
+        val label = SyncFrequencyOption.entries.firstOrNull { it.intervalMinutes == intervalMinutes }?.label
+            ?: "Custom"
+        _statusMessage.value = "Sync frequency updated: $label."
     }
 
     suspend fun lockNow() {

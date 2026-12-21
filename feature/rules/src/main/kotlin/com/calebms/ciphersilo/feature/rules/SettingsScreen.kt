@@ -1,5 +1,6 @@
 package com.calebms.ciphersilo.feature.rules
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,6 +15,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,7 +36,9 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(
-    controller: SettingsController
+    controller: SettingsController,
+    notificationsEnabled: Boolean = true,
+    onConfigureNotifications: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val prefs by controller.preferences.collectAsState(initial = SyncPreferences())
@@ -99,6 +103,69 @@ fun SettingsScreen(
                 Row(modifier = Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(msg, modifier = Modifier.weight(1f))
                     TextButton(onClick = { controller.dismissStatus() }) { Text("OK") }
+                }
+            }
+        }
+
+        // Notifications Card
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Notifications", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = if (notificationsEnabled) "Status: Enabled" else "Status: Disabled",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (notificationsEnabled) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    }
+                )
+                Text(
+                    text = "Backup progress notifications show active encrypted uploads and failures.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedButton(
+                    onClick = onConfigureNotifications,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (notificationsEnabled) "Manage Notification Settings" else "Enable Notifications")
+                }
+            }
+        }
+
+        // Sync Frequency Card
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Sync Frequency", style = MaterialTheme.typography.titleMedium)
+                SyncFrequencyOption.entries.forEach { option ->
+                    val selected = prefs.periodicIntervalMinutes == option.intervalMinutes
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                scope.launch { controller.updateSyncFrequency(option.intervalMinutes) }
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = selected,
+                            onClick = {
+                                scope.launch { controller.updateSyncFrequency(option.intervalMinutes) }
+                            }
+                        )
+                        Column(modifier = Modifier.padding(start = 8.dp)) {
+                            Text(option.label, style = MaterialTheme.typography.bodyMedium)
+                            option.note?.let { note ->
+                                Text(
+                                    text = note,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

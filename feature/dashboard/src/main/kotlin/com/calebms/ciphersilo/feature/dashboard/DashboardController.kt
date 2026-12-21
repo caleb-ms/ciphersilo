@@ -37,7 +37,14 @@ class DashboardController(
 
     suspend fun syncNow() {
         when (val res = repository.triggerSyncNow()) {
-            is CipherSiloResult.Success -> _statusBanner.value = "Sync started."
+            is CipherSiloResult.Success -> _statusBanner.value = "Sync cycle finished."
+            is CipherSiloResult.Failure -> _statusBanner.value = res.error.message
+        }
+    }
+
+    suspend fun pauseSync() {
+        when (val res = repository.pauseSync()) {
+            is CipherSiloResult.Success -> _statusBanner.value = "Sync paused."
             is CipherSiloResult.Failure -> _statusBanner.value = res.error.message
         }
     }

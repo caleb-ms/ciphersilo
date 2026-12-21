@@ -24,6 +24,7 @@ class DashboardControllerTest {
 
     private class FakeVaultRepository : VaultRepository {
         var syncTriggered = 0
+        var syncPaused = 0
         var pausedId: String? = null
         var cancelledId: String? = null
         var manualUris: List<String> = emptyList()
@@ -68,6 +69,10 @@ class DashboardControllerTest {
             syncTriggered++
             return CipherSiloResult.Success(Unit)
         }
+        override suspend fun pauseSync(): CipherSiloResult<Unit> {
+            syncPaused++
+            return CipherSiloResult.Success(Unit)
+        }
         override suspend fun rebuildLocalIndexFromBucket(): CipherSiloResult<Unit> = CipherSiloResult.Success(Unit)
     }
 
@@ -82,6 +87,9 @@ class DashboardControllerTest {
         controller.syncNow()
         assertEquals(1, repo.syncTriggered)
 
+        controller.pauseSync()
+        assertEquals(1, repo.syncPaused)
+
         controller.pauseTransfer("task-1")
         assertEquals("task-1", repo.pausedId)
 
@@ -91,5 +99,30 @@ class DashboardControllerTest {
         controller.enqueueManualBackup(listOf("uri1", "uri2"), "main-root")
         assertEquals(listOf("uri1", "uri2"), repo.manualUris)
         assertEquals("2.0 KiB", formatBytes(2048L))
+    }
+
+    @Test
+    fun formatTransferSubtitleCoversRunningQueuedPausedAndFailed() {
+        val base = TransferTask(
+            taskId = "t1",
+            direction = TransferDirection.UPLOAD,
+            fileId = null,
+            localUri = "content://media/1",
+            targetFolderId = "main-root",
+            status = TransferStatus.RUNNING,
+            bytesTransferred = 1_048_576L,
+            totalBytes = 4_194_304L,
+            retryCount = 0,
+            createdAtEpochMs = 1L,
+            displayName = "IMG_20261221_140211.jpg",
+            mimeType = "image/jpeg"
+        )
+        assertEquals("1.0 MiB / 4.0 MiB (25%)", formatTransferSubtitle(base))
+        assertEquals("4.0 MiB · Queued", formatTransferSubtitle(base.copy(status = TransferStatus.QUEUED, bytesTransferred = 0L)))
+        assertEquals("1.0 MiB / 4.0 MiB · Paused", formatTransferSubtitle(base.copy(status = TransferStatus.PAUSED)))
+        assertEquals(
+            "4.0 MiB · Failed — Timeout",
+            formatTransferSubtitle(base.copy(status = TransferStatus.FAILED, lastError = "Timeout"))
+        )
     }
 }

@@ -99,5 +99,12 @@ class SettingsControllerTest {
         val report = controller.exportedReport.value!!
         assertTrue(report.contains("files=2"))
         assertFalse(report.contains("new-strong-pass"))
+
+        controller.updateSyncFrequency(60L)
+        assertEquals(60L, prefs.value.periodicIntervalMinutes)
+        controller.updateSyncFrequency(1440L)
+        assertEquals(1440L, prefs.value.periodicIntervalMinutes)
+        controller.updateSyncFrequency(null)
+        assertEquals(null, prefs.value.periodicIntervalMinutes)
     }
 }

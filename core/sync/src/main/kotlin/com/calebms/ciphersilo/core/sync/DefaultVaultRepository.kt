@@ -45,7 +45,8 @@ class DefaultVaultRepository(
     private val localDeviceId: String,
     private val backupPipeline: BackupPipelineEngine,
     private val masterKeyProvider: () -> MasterKey?,
-    private val clockEpochMs: () -> Long = System::currentTimeMillis
+    private val clockEpochMs: () -> Long = System::currentTimeMillis,
+    private val onPauseSyncRequested: () -> Unit = {}
 ) : VaultRepository {
 
     private val journalEngine = JournalSyncEngine(
@@ -289,7 +290,8 @@ class DefaultVaultRepository(
                 bytesTransferred = 0L,
                 totalBytes = 0L,
                 retryCount = 0,
-                createdAtEpochMs = now
+                createdAtEpochMs = now,
+                displayName = uri.substringAfterLast('/').substringAfterLast(':').ifBlank { "Selected file" }
             ).also { localStore.upsertTransferTask(it) }
         }
         return CipherSiloResult.Success(tasks)
@@ -310,7 +312,9 @@ class DefaultVaultRepository(
                 bytesTransferred = 0L,
                 totalBytes = file.plainSizeBytes,
                 retryCount = 0,
-                createdAtEpochMs = now
+                createdAtEpochMs = now,
+                displayName = file.displayName,
+                mimeType = file.mimeType
             )
             localStore.upsertTransferTask(task)
             tasks.add(task)
@@ -336,6 +340,12 @@ class DefaultVaultRepository(
             is CipherSiloResult.Success -> CipherSiloResult.Success(Unit)
             is CipherSiloResult.Failure -> res
         }
+    }
+
+    override suspend fun pauseSync(): CipherSiloResult<Unit> {
+        onPauseSyncRequested()
+        backupPipeline.requestPause()
+        return CipherSiloResult.Success(Unit)
     }
 
     override suspend fun rebuildLocalIndexFromBucket(): CipherSiloResult<Unit> {

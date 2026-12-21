@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
@@ -16,7 +18,7 @@ import androidx.room.RoomDatabase
         SyncWatermarkEntity::class,
         DeviceProfileEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class CipherSiloDatabase : RoomDatabase() {
@@ -32,11 +34,20 @@ abstract class CipherSiloDatabase : RoomDatabase() {
     companion object {
         const val DB_NAME = "ciphersilo_vault.db"
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE transfer_queue ADD COLUMN displayName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE transfer_queue ADD COLUMN mimeType TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun create(context: Context): CipherSiloDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 CipherSiloDatabase::class.java,
                 DB_NAME
-            ).build()
+            )
+                .addMigrations(MIGRATION_1_2)
+                .build()
     }
 }
