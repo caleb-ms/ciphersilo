@@ -1,0 +1,20 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimalist Shield Outline -->
+    <path
+        android:fillColor="#131C1A"
+        android:strokeColor="#2DD4BF"
+        android:strokeWidth="4"
+        android:strokeLineJoin="round"
+        android:pathData="M54,26 L77,35 V55 C77,69 67,79 54,84 C41,79 31,69 31,55 V35 Z" />
+    <!-- Silo / Vault Keyhole -->
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M54,44 A6.5,6.5 0 1,1 53.99,44 Z" />
+    <path
+        android:fillColor="#2DD4BF"
+        android:pathData="M50.5,55 H57.5 L59,68 H49 Z" />
+</vector>

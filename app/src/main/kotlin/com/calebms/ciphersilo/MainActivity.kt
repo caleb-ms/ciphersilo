@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -11,34 +12,61 @@ import android.os.Environment
 import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.Settings
-import android.widget.Toast
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
-import androidx.fragment.app.FragmentActivity
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SpaceDashboard
+import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SpaceDashboard
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,18 +79,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import com.calebms.ciphersilo.core.model.BackupSourceType
 import com.calebms.ciphersilo.core.model.CipherSiloResult
+import com.calebms.ciphersilo.core.model.ThemeMode
 import com.calebms.ciphersilo.core.sync.VaultBootstrapper
 import com.calebms.ciphersilo.feature.dashboard.DashboardController
 import com.calebms.ciphersilo.feature.dashboard.DashboardScreen
 import com.calebms.ciphersilo.feature.onboarding.AndroidCredentialManagerBridge
 import com.calebms.ciphersilo.feature.onboarding.OnboardingController
 import com.calebms.ciphersilo.feature.onboarding.OnboardingFlow
+import com.calebms.ciphersilo.feature.rules.AppAboutInfo
 import com.calebms.ciphersilo.feature.rules.BackupRulesScreen
 import com.calebms.ciphersilo.feature.rules.RulesController
 import com.calebms.ciphersilo.feature.rules.SettingsController
@@ -87,81 +124,121 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         container = (application as CipherSiloApplication).container
         refreshNotificationStatus()
 
+        val aboutInfo = AppAboutInfo(
+            versionName = BuildConfig.VERSION_NAME,
+            versionCode = BuildConfig.VERSION_CODE,
+            flavorLabel = if (BuildConfig.IS_FOSS) "FOSS" else "Google Play",
+            isPlayFlavor = !BuildConfig.IS_FOSS
+        )
+
         setContent {
-            CipherSiloTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    val session by container.sessionState.collectAsState()
-                    val notificationsEnabled by notificationsEnabledFlow.collectAsState()
-                    val permissionLauncher = rememberLauncherForActivityResult(
-                        contract = ActivityResultContracts.RequestMultiplePermissions()
-                    ) {
-                        refreshNotificationStatus()
-                    }
+            val themeMode by container.themeMode.collectAsState()
+            val systemDark = isSystemInDarkTheme()
+            val useDarkTheme = when (themeMode) {
+                ThemeMode.SYSTEM -> systemDark
+                ThemeMode.DARK -> true
+                ThemeMode.LIGHT -> false
+            }
 
-                    val requestMediaPermissions: () -> Unit = {
-                        val permissions = buildList {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                add(Manifest.permission.READ_MEDIA_IMAGES)
-                                add(Manifest.permission.READ_MEDIA_VIDEO)
-                                add(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                add(Manifest.permission.READ_EXTERNAL_STORAGE)
-                            }
+            LaunchedEffect(useDarkTheme) {
+                val barStyle = if (useDarkTheme) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+            }
+
+            CipherSiloTheme(darkTheme = useDarkTheme) {
+                val session by container.sessionState.collectAsState()
+                val notificationsEnabled by notificationsEnabledFlow.collectAsState()
+                val rootSnackbarHost = remember { SnackbarHostState() }
+                val uiScope = rememberCoroutineScope()
+                val showSnackbar: (String) -> Unit = { message ->
+                    uiScope.launch {
+                        rootSnackbarHost.currentSnackbarData?.dismiss()
+                        rootSnackbarHost.showSnackbar(message)
+                    }
+                }
+
+                val permissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestMultiplePermissions()
+                ) {
+                    refreshNotificationStatus()
+                }
+
+                val requestMediaPermissions: () -> Unit = {
+                    val permissions = buildList {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            add(Manifest.permission.READ_MEDIA_IMAGES)
+                            add(Manifest.permission.READ_MEDIA_VIDEO)
+                            add(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            add(Manifest.permission.READ_EXTERNAL_STORAGE)
                         }
-                        permissionLauncher.launch(permissions.toTypedArray())
                     }
+                    permissionLauncher.launch(permissions.toTypedArray())
+                }
 
-                    when (val current = session) {
-                        SessionState.NeedsOnboarding -> {
-                            val onboardingController = remember {
-                                OnboardingController(
-                                    gateway = container.onboardingGateway,
-                                    credentialBridge = AndroidCredentialManagerBridge(this@MainActivity)
-                                )
-                            }
+                when (val current = session) {
+                    SessionState.NeedsOnboarding -> {
+                        val onboardingController = remember {
+                            OnboardingController(
+                                gateway = container.onboardingGateway,
+                                credentialBridge = AndroidCredentialManagerBridge(this@MainActivity)
+                            )
+                        }
+                        Scaffold(
+                            contentWindowInsets = WindowInsets.safeDrawing,
+                            containerColor = MaterialTheme.colorScheme.background,
+                            snackbarHost = { CipherSiloSnackbarHost(rootSnackbarHost) }
+                        ) { innerPadding ->
                             OnboardingFlow(
                                 controller = onboardingController,
-                                onOpenUrl = { url -> openExternalUrl(url) },
+                                onOpenUrl = { url -> openExternalUrl(url, showSnackbar) },
                                 onFinished = { enableAutoBackup ->
                                     requestMediaPermissions()
                                     container.completeOnboarding(triggerInitialSync = enableAutoBackup)
-                                }
+                                },
+                                modifier = Modifier.padding(innerPadding),
+                                onShowSnackbar = showSnackbar
                             )
                         }
+                    }
 
-                        is SessionState.Locked -> {
-                            LaunchedEffect(current, current.canUnlockWithBiometric) {
-                                if (current.canUnlockWithBiometric && canAuthenticateWithBiometrics()) {
-                                    authenticateWithBiometrics(
-                                        title = "Unlock CipherSilo",
-                                        subtitle = "Verify your identity to access your encrypted vault",
-                                        onSuccess = { container.unlockWithBiometricVerified() },
-                                        onFailure = { /* User may retry biometrics or use passphrase fallback. */ }
-                                    )
-                                }
+                    is SessionState.Locked -> {
+                        LaunchedEffect(current, current.canUnlockWithBiometric) {
+                            if (current.canUnlockWithBiometric && canAuthenticateWithBiometrics()) {
+                                authenticateWithBiometrics(
+                                    title = "Unlock CipherSilo",
+                                    subtitle = "Verify your identity to access your encrypted vault",
+                                    onSuccess = { container.unlockWithBiometricVerified() },
+                                    onFailure = { /* User may retry biometrics or use passphrase fallback. */ }
+                                )
                             }
+                        }
+                        Scaffold(
+                            contentWindowInsets = WindowInsets.safeDrawing,
+                            containerColor = MaterialTheme.colorScheme.background,
+                            snackbarHost = { CipherSiloSnackbarHost(rootSnackbarHost) }
+                        ) { innerPadding ->
                             VaultLockedScreen(
                                 bucketSummary = "${current.bucketConfig.preset.displayName} • ${current.bucketConfig.bucketName} (${current.bucketConfig.region})",
                                 canUnlockWithBiometric = current.canUnlockWithBiometric,
                                 onTriggerBiometricUnlock = {
                                     if (!canAuthenticateWithBiometrics()) {
-                                        Toast.makeText(
-                                            this@MainActivity,
-                                            "No fingerprint or screen lock enrolled. Unlock with your Vault Passphrase.",
-                                            Toast.LENGTH_LONG
-                                        ).show()
+                                        showSnackbar("No fingerprint or screen lock enrolled. Unlock with your Vault Passphrase.")
                                     } else {
                                         authenticateWithBiometrics(
                                             title = "Unlock CipherSilo",
                                             subtitle = "Verify your identity to access your encrypted vault",
                                             onSuccess = { container.unlockWithBiometricVerified() },
-                                            onFailure = { msg ->
-                                                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
-                                            }
+                                            onFailure = { msg -> showSnackbar(msg) }
                                         )
                                     }
                                 },
@@ -179,40 +256,48 @@ class MainActivity : FragmentActivity() {
                                 },
                                 onUnlockWithRecoveryKey = { words ->
                                     container.unlockLockedVaultWithRecoveryKey(words)
-                                }
+                                },
+                                modifier = Modifier.padding(innerPadding)
                             )
                         }
+                    }
 
-                        is SessionState.Unlocked -> {
-                            UnlockedAppShell(
-                                session = current,
-                                notificationsEnabled = notificationsEnabled,
-                                onConfigureNotifications = {
-                                    suppressNextAutoLock = true
-                                    handleConfigureNotifications()
-                                },
-                                onRequestBiometricToggle = { requested, settingsController, scope ->
-                                    handleBiometricToggle(requested, settingsController, scope)
-                                },
-                                onBeforeExternalLaunch = { suppressNextAutoLock = true },
-                                onTakePersistableReadPermission = { uri ->
-                                    runCatching {
-                                        contentResolver.takePersistableUriPermission(
-                                            uri,
-                                            Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                        )
-                                    }
-                                },
-                                onOpenLocalFile = { uriString ->
-                                    suppressNextAutoLock = true
-                                    openLocalFile(uriString)
-                                },
-                                onAddRootDownloadsRule = { rulesController, scope ->
-                                    suppressNextAutoLock = true
-                                    handleAddRootDownloadsRule(rulesController, scope)
+                    is SessionState.Unlocked -> {
+                        UnlockedAppShell(
+                            session = current,
+                            snackbarHostState = rootSnackbarHost,
+                            showSnackbar = showSnackbar,
+                            notificationsEnabled = notificationsEnabled,
+                            themeMode = themeMode,
+                            onSelectThemeMode = { container.setThemeMode(it) },
+                            aboutInfo = aboutInfo,
+                            onOpenUrl = { url -> openExternalUrl(url, showSnackbar) },
+                            onRateOnPlay = { openPlayStoreListing(showSnackbar) },
+                            onConfigureNotifications = {
+                                suppressNextAutoLock = true
+                                handleConfigureNotifications(showSnackbar)
+                            },
+                            onRequestBiometricToggle = { requested, settingsController, scope ->
+                                handleBiometricToggle(requested, settingsController, scope)
+                            },
+                            onBeforeExternalLaunch = { suppressNextAutoLock = true },
+                            onTakePersistableReadPermission = { uri ->
+                                runCatching {
+                                    contentResolver.takePersistableUriPermission(
+                                        uri,
+                                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                    )
                                 }
-                            )
-                        }
+                            },
+                            onOpenLocalFile = { uriString ->
+                                suppressNextAutoLock = true
+                                openLocalFile(uriString, showSnackbar)
+                            },
+                            onAddRootDownloadsRule = { rulesController, scope ->
+                                suppressNextAutoLock = true
+                                handleAddRootDownloadsRule(rulesController, scope, showSnackbar)
+                            }
+                        )
                     }
                 }
             }
@@ -329,7 +414,7 @@ class MainActivity : FragmentActivity() {
         notificationsEnabledFlow.value = managerEnabled && runtimeGranted
     }
 
-    private fun handleConfigureNotifications() {
+    private fun handleConfigureNotifications(showSnackbar: (String) -> Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationsEnabledFlow.value) {
             val prefs = getSharedPreferences("ciphersilo_ui_prefs", Context.MODE_PRIVATE)
             val askedOnce = prefs.getBoolean("asked_notifications_once", false)
@@ -340,10 +425,10 @@ class MainActivity : FragmentActivity() {
                 return
             }
         }
-        openAppNotificationSettings()
+        openAppNotificationSettings(showSnackbar)
     }
 
-    private fun openAppNotificationSettings() {
+    private fun openAppNotificationSettings(showSnackbar: (String) -> Unit) {
         val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
                 putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
@@ -359,21 +444,30 @@ class MainActivity : FragmentActivity() {
                     data = Uri.parse("package:$packageName")
                 }
                 runCatching { startActivity(fallback) }
-                    .onFailure {
-                        Toast.makeText(this, "Unable to open notification settings.", Toast.LENGTH_SHORT).show()
-                    }
+                    .onFailure { showSnackbar("Unable to open notification settings.") }
             }
     }
 
-    private fun openExternalUrl(url: String) {
+    private fun openExternalUrl(url: String, showSnackbar: (String) -> Unit) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
         runCatching { startActivity(intent) }
+            .onFailure { showSnackbar("No app available to open link.") }
+    }
+
+    private fun openPlayStoreListing(showSnackbar: (String) -> Unit) {
+        val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageName"))
+        runCatching { startActivity(marketIntent) }
             .onFailure {
-                Toast.makeText(this, "No browser available to open link.", Toast.LENGTH_SHORT).show()
+                val webIntent = Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("https://play.google.com/store/apps/details?id=$packageName")
+                )
+                runCatching { startActivity(webIntent) }
+                    .onFailure { showSnackbar("No app available to open link.") }
             }
     }
 
-    private fun openLocalFile(uriString: String) {
+    private fun openLocalFile(uriString: String, showSnackbar: (String) -> Unit) {
         val uri = Uri.parse(uriString)
         val mimeType = runCatching { contentResolver.getType(uri) }.getOrNull() ?: "*/*"
         val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -381,21 +475,16 @@ class MainActivity : FragmentActivity() {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { startActivity(intent) }
-            .onFailure {
-                Toast.makeText(this, "Unable to open local file.", Toast.LENGTH_SHORT).show()
-            }
+            .onFailure { showSnackbar("Unable to open local file.") }
     }
 
     private fun handleAddRootDownloadsRule(
         rulesController: RulesController,
-        scope: kotlinx.coroutines.CoroutineScope
+        scope: kotlinx.coroutines.CoroutineScope,
+        showSnackbar: (String) -> Unit
     ) {
         if (!BuildConfig.ALLOW_ALL_FILES_ACCESS) {
-            Toast.makeText(
-                this,
-                "Direct filesystem access is only available in the FOSS build.",
-                Toast.LENGTH_SHORT
-            ).show()
+            showSnackbar("Direct filesystem access is only available in the FOSS build.")
             return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
@@ -406,12 +495,9 @@ class MainActivity : FragmentActivity() {
             runCatching { startActivity(intent) }
                 .onFailure {
                     runCatching { startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+                        .onFailure { showSnackbar("Unable to open All Files Access settings.") }
                 }
-            Toast.makeText(
-                this,
-                "Grant All Files Access, then tap again to add Downloads.",
-                Toast.LENGTH_LONG
-            ).show()
+            showSnackbar("Grant All Files Access, then tap again to add Downloads.")
             return
         }
         val downloadsPath = Environment.getExternalStoragePublicDirectory(
@@ -433,10 +519,43 @@ class MainActivity : FragmentActivity() {
     }
 }
 
+private data class NavTabItem(
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+)
+
+@Composable
+private fun CipherSiloSnackbarHost(hostState: SnackbarHostState) {
+    SnackbarHost(hostState = hostState) { data ->
+        Surface(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            Snackbar(
+                snackbarData = data,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                actionColor = MaterialTheme.colorScheme.primary,
+                shape = RoundedCornerShape(14.dp)
+            )
+        }
+    }
+}
+
 @Composable
 private fun UnlockedAppShell(
     session: SessionState.Unlocked,
+    snackbarHostState: SnackbarHostState,
+    showSnackbar: (String) -> Unit,
     notificationsEnabled: Boolean,
+    themeMode: ThemeMode,
+    onSelectThemeMode: (ThemeMode) -> Unit,
+    aboutInfo: AppAboutInfo,
+    onOpenUrl: (String) -> Unit,
+    onRateOnPlay: () -> Unit,
     onConfigureNotifications: () -> Unit,
     onRequestBiometricToggle: (Boolean, SettingsController, kotlinx.coroutines.CoroutineScope) -> Unit,
     onBeforeExternalLaunch: () -> Unit,
@@ -498,17 +617,43 @@ private fun UnlockedAppShell(
         }
     }
 
-    val tabs = listOf("Dashboard", "Vault", "Rules", "Settings")
+    val tabs = remember {
+        listOf(
+            NavTabItem("Dashboard", Icons.Rounded.SpaceDashboard, Icons.Outlined.SpaceDashboard),
+            NavTabItem("Vault", Icons.Rounded.Folder, Icons.Outlined.Folder),
+            NavTabItem("Rules", Icons.Rounded.Sync, Icons.Outlined.Sync),
+            NavTabItem("Settings", Icons.Rounded.Settings, Icons.Outlined.Settings)
+        )
+    }
 
     Scaffold(
+        contentWindowInsets = WindowInsets.safeDrawing,
+        containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { CipherSiloSnackbarHost(snackbarHostState) },
         bottomBar = {
-            NavigationBar {
-                tabs.forEachIndexed { index, label ->
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                windowInsets = NavigationBarDefaults.windowInsets
+            ) {
+                tabs.forEachIndexed { index, item ->
+                    val isSelected = selectedTab == index
                     NavigationBarItem(
-                        selected = selectedTab == index,
+                        selected = isSelected,
                         onClick = { selectedTab = index },
-                        icon = { Text(label.take(1), fontWeight = FontWeight.Bold) },
-                        label = { Text(label) }
+                        icon = {
+                            Icon(
+                                imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
+                                contentDescription = item.label
+                            )
+                        },
+                        label = { Text(item.label) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     )
                 }
             }
@@ -525,11 +670,13 @@ private fun UnlockedAppShell(
                     onRequestManualFilePicker = {
                         onBeforeExternalLaunch()
                         manualFilesLauncher.launch(arrayOf("*/*"))
-                    }
+                    },
+                    onShowSnackbar = showSnackbar
                 )
                 1 -> VaultScreen(
                     controller = vaultController,
-                    onOpenLocalFile = onOpenLocalFile
+                    onOpenLocalFile = onOpenLocalFile,
+                    onShowSnackbar = showSnackbar
                 )
                 2 -> BackupRulesScreen(
                     controller = rulesController,
@@ -537,7 +684,8 @@ private fun UnlockedAppShell(
                         onBeforeExternalLaunch()
                         safTreeLauncher.launch(null)
                     },
-                    onAddRootDownloadsRule = { onAddRootDownloadsRule(rulesController, scope) }
+                    onAddRootDownloadsRule = { onAddRootDownloadsRule(rulesController, scope) },
+                    onShowSnackbar = showSnackbar
                 )
                 3 -> SettingsScreen(
                     controller = settingsController,
@@ -545,7 +693,14 @@ private fun UnlockedAppShell(
                     onConfigureNotifications = onConfigureNotifications,
                     onRequestBiometricToggle = { requested ->
                         onRequestBiometricToggle(requested, settingsController, scope)
-                    }
+                    },
+                    themeMode = themeMode,
+                    onSelectThemeMode = onSelectThemeMode,
+                    bucketPreset = session.bucketConfig.preset,
+                    aboutInfo = aboutInfo,
+                    onOpenUrl = onOpenUrl,
+                    onRateOnPlay = onRateOnPlay,
+                    onShowSnackbar = showSnackbar
                 )
             }
         }
@@ -559,7 +714,8 @@ private fun VaultLockedScreen(
     onTriggerBiometricUnlock: () -> Unit,
     onUseSavedPassphrase: suspend () -> String?,
     onUnlockWithPassphrase: suspend (String) -> CipherSiloResult<Unit>,
-    onUnlockWithRecoveryKey: suspend (List<String>) -> CipherSiloResult<Unit>
+    onUnlockWithRecoveryKey: suspend (List<String>) -> CipherSiloResult<Unit>,
+    modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
     var useRecoveryMode by rememberSaveable { mutableStateOf(false) }
@@ -569,28 +725,44 @@ private fun VaultLockedScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text(
-            text = "Vault Locked",
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold
-        )
+        Spacer(Modifier.height(16.dp))
+        Box(
+            modifier = Modifier
+                .size(60.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Lock,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.size(30.dp)
+            )
+        }
+        Text("Vault Locked", style = MaterialTheme.typography.headlineMedium)
         Text(
             text = bucketSummary,
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.secondary
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         errorMessage?.let { msg ->
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+            ) {
                 Text(
                     text = msg,
-                    color = MaterialTheme.colorScheme.error,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(12.dp)
                 )
@@ -601,8 +773,11 @@ private fun VaultLockedScreen(
             Button(
                 onClick = onTriggerBiometricUnlock,
                 enabled = !isLoading,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+                shape = RoundedCornerShape(14.dp)
             ) {
+                Icon(Icons.Rounded.Fingerprint, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.size(8.dp))
                 Text("Unlock with Biometrics")
             }
         }
@@ -651,7 +826,8 @@ private fun VaultLockedScreen(
                     }
                 },
                 enabled = !isLoading,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
             ) {
                 Text("Use Saved Passphrase")
             }
@@ -689,12 +865,18 @@ private fun VaultLockedScreen(
                 }
             },
             enabled = !isLoading && (if (!useRecoveryMode) passphrase.isNotEmpty() else recoveryInput.isNotBlank()),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().height(50.dp),
+            shape = RoundedCornerShape(14.dp)
         ) {
             if (isLoading) {
-                CircularProgressIndicator(modifier = Modifier.padding(end = 8.dp))
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary
+                )
+            } else {
+                Text("Unlock Vault")
             }
-            Text("Unlock Vault")
         }
     }
 }

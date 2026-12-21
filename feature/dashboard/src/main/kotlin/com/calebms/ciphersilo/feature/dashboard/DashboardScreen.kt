@@ -1,30 +1,63 @@
 package com.calebms.ciphersilo.feature.dashboard
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PauseCircle
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -41,7 +74,8 @@ private const val DEFAULT_VISIBLE_TRANSFERS = 25
 @Composable
 fun DashboardScreen(
     controller: DashboardController,
-    onRequestManualFilePicker: () -> Unit
+    onRequestManualFilePicker: () -> Unit,
+    onShowSnackbar: (String) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val syncState by controller.syncState.collectAsState(initial = SyncState())
@@ -52,6 +86,13 @@ fun DashboardScreen(
     val queue by controller.transferQueue.collectAsState(initial = emptyList())
     val banner by controller.statusBanner.collectAsState()
     var showAllTransfers by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(banner) {
+        banner?.let { msg ->
+            onShowSnackbar(msg)
+            controller.dismissBanner()
+        }
+    }
 
     val activeTasks = queue
         .filter {
@@ -67,104 +108,96 @@ fun DashboardScreen(
         syncState.statusMessage.contains("Paused", ignoreCase = true) ||
             activeTasks.any { it.status == TransferStatus.PAUSED }
         )
+    val hasError = !syncState.isSyncing && syncState.lastError != null
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "header") {
-            Text("Dashboard", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        }
-
-        if (banner != null) {
-            item(key = "banner") {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(banner.orEmpty(), modifier = Modifier.weight(1f))
-                        TextButton(onClick = { controller.dismissBanner() }) { Text("Dismiss") }
-                    }
-                }
-            }
+            Text(
+                text = "Dashboard",
+                style = MaterialTheme.typography.headlineMedium,
+                modifier = Modifier.padding(top = 4.dp)
+            )
         }
 
         item(key = "hero") {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        when {
-                            syncState.isSyncing -> "Syncing..."
-                            isPaused -> "Sync Paused"
-                            else -> "Vault Ready"
-                        },
-                        style = MaterialTheme.typography.titleLarge
-                    )
-                    Text(
-                        syncState.statusMessage,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (syncState.isSyncing) {
-                            Button(
-                                onClick = { scope.launch { controller.pauseSync() } },
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Pause Sync") }
-                        } else {
-                            Button(
-                                onClick = { scope.launch { controller.syncNow() } },
-                                modifier = Modifier.weight(1f)
-                            ) { Text(if (isPaused) "Resume Sync" else "Sync Now") }
-                        }
-                        OutlinedButton(
-                            onClick = onRequestManualFilePicker,
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Manually Back Up") }
-                    }
-                }
-            }
+            HeroStatusCard(
+                syncState = syncState,
+                isPaused = isPaused,
+                hasError = hasError,
+                remainingCount = activeTasks.count { it.status == TransferStatus.QUEUED || it.status == TransferStatus.RUNNING },
+                onSyncNow = { scope.launch { controller.syncNow() } },
+                onPauseSync = { scope.launch { controller.pauseSync() } },
+                onUploadFiles = onRequestManualFilePicker
+            )
         }
 
         item(key = "usage") {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Usage (Tracked by this device)", style = MaterialTheme.typography.titleMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        UsageTimeframe.entries.forEach { tf ->
-                            FilterChip(
-                                selected = timeframe == tf,
-                                onClick = { controller.selectTimeframe(tf) },
-                                label = {
-                                    Text(
-                                        when (tf) {
-                                            UsageTimeframe.TODAY -> "24h"
-                                            UsageTimeframe.LAST_7_DAYS -> "7d"
-                                            UsageTimeframe.LAST_30_DAYS -> "30d"
-                                            UsageTimeframe.ALL_TIME -> "All"
-                                        }
-                                    )
-                                }
-                            )
-                        }
-                    }
-                    Text("Vault Storage: ${formatBytes(usage.totalVaultPlainBytes)} (${usage.totalFiles} files)")
-                    Text("Class A Ops: ${usage.classAOps}  •  Class B Ops: ${usage.classBOps}")
-                    Text("Uploaded: ${formatBytes(usage.bytesUploaded)}  •  Downloaded: ${formatBytes(usage.bytesDownloaded)}")
-                }
-            }
+            UsageMetricsCard(
+                timeframe = timeframe,
+                usage = usage,
+                onSelectTimeframe = { controller.selectTimeframe(it) }
+            )
         }
 
         item(key = "transfers-header") {
-            Text("Active Transfers (${activeTasks.size})", style = MaterialTheme.typography.titleMedium)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 4.dp)
+            ) {
+                Text("Active Transfers", style = MaterialTheme.typography.titleMedium)
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (activeTasks.isEmpty()) {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer
+                    }
+                ) {
+                    Text(
+                        text = "${activeTasks.size}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        color = if (activeTasks.isEmpty()) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        },
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp)
+                    )
+                }
+            }
         }
 
         if (activeTasks.isEmpty()) {
             item(key = "transfers-empty") {
-                Text("No active uploads or downloads.", style = MaterialTheme.typography.bodySmall)
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            "Queue is clear — all backups are up to date.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
         } else {
             items(items = visibleTasks, key = { it.taskId }) { task ->
@@ -192,6 +225,289 @@ fun DashboardScreen(
                 }
             }
         }
+
+        item(key = "bottom-space") {
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun HeroStatusCard(
+    syncState: SyncState,
+    isPaused: Boolean,
+    hasError: Boolean,
+    remainingCount: Int,
+    onSyncNow: () -> Unit,
+    onPauseSync: () -> Unit,
+    onUploadFiles: () -> Unit
+) {
+    val (statusLabel, statusIcon, pillBg, pillFg) = when {
+        syncState.isSyncing -> Quad(
+            "Syncing...",
+            Icons.Rounded.Sync,
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.onPrimaryContainer
+        )
+        hasError -> Quad(
+            "Attention Needed",
+            Icons.Rounded.ErrorOutline,
+            MaterialTheme.colorScheme.errorContainer,
+            MaterialTheme.colorScheme.onErrorContainer
+        )
+        isPaused -> Quad(
+            "Sync Paused",
+            Icons.Rounded.PauseCircle,
+            MaterialTheme.colorScheme.tertiaryContainer,
+            MaterialTheme.colorScheme.onTertiaryContainer
+        )
+        else -> Quad(
+            "Vault Ready",
+            Icons.Rounded.CheckCircle,
+            MaterialTheme.colorScheme.secondaryContainer,
+            MaterialTheme.colorScheme.onSecondaryContainer
+        )
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = pillBg
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = statusIcon,
+                            contentDescription = null,
+                            tint = pillFg,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = pillFg
+                        )
+                    }
+                }
+                if (remainingCount > 0) {
+                    Text(
+                        text = "$remainingCount remaining",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Text(
+                text = syncState.statusMessage,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            if (syncState.isSyncing) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (syncState.isSyncing) {
+                    Button(
+                        onClick = onPauseSync,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.Pause, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Pause Sync")
+                    }
+                } else {
+                    Button(
+                        onClick = onSyncNow,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Sync,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isPaused) "Resume" else "Sync Now")
+                    }
+                }
+                OutlinedButton(
+                    onClick = onUploadFiles,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Upload")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UsageMetricsCard(
+    timeframe: UsageTimeframe,
+    usage: UsageSummary,
+    onSelectTimeframe: (UsageTimeframe) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Usage Overview", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "On-device ledger",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                UsageTimeframe.entries.forEach { tf ->
+                    FilterChip(
+                        selected = timeframe == tf,
+                        onClick = { onSelectTimeframe(tf) },
+                        label = {
+                            Text(
+                                when (tf) {
+                                    UsageTimeframe.TODAY -> "24h"
+                                    UsageTimeframe.LAST_7_DAYS -> "7d"
+                                    UsageTimeframe.LAST_30_DAYS -> "30d"
+                                    UsageTimeframe.ALL_TIME -> "All"
+                                }
+                            )
+                        }
+                    )
+                }
+            }
+
+            // 2x2 metric tile grid with tabular numerals
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MetricTile(
+                    icon = Icons.Rounded.Storage,
+                    label = "Vault Storage",
+                    value = formatBytes(usage.totalVaultPlainBytes),
+                    sublabel = "${usage.totalFiles} files",
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    icon = Icons.Rounded.ArrowUpward,
+                    label = "Class A Ops",
+                    value = "${usage.classAOps}",
+                    sublabel = "Writes / Lists",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MetricTile(
+                    icon = Icons.Rounded.ArrowDownward,
+                    label = "Class B Ops",
+                    value = "${usage.classBOps}",
+                    sublabel = "Reads / Heads",
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    icon = Icons.Rounded.SwapVert,
+                    label = "Bandwidth",
+                    value = formatBytes(usage.bytesUploaded),
+                    sublabel = "↓ ${formatBytes(usage.bytesDownloaded)}",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricTile(
+    icon: ImageVector,
+    label: String,
+    value: String,
+    sublabel: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = sublabel,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -208,40 +524,100 @@ private fun TransferRowCard(
         TransferDirection.UPLOAD -> if (task.status == TransferStatus.RUNNING) "Uploading" else "Upload"
         TransferDirection.DOWNLOAD -> if (task.status == TransferStatus.RUNNING) "Downloading" else "Download"
     }
-    val progress = if (task.totalBytes > 0L) {
+    val rawProgress = if (task.totalBytes > 0L) {
         (task.bytesTransferred.toFloat() / task.totalBytes.toFloat()).coerceIn(0f, 1f)
     } else 0f
+    val animatedProgress by animateFloatAsState(targetValue = rawProgress, label = "transferProgress")
+    val fileIcon = transferFileIcon(task.mimeType, fileLabel)
 
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = fileLabel,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.MiddleEllipsis
-            )
-            Text(
-                text = "$directionLabel • ${formatTransferSubtitle(task)}",
-                style = MaterialTheme.typography.bodySmall,
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = fileIcon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = fileLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.MiddleEllipsis
+                    )
+                    Text(
+                        text = "$directionLabel • ${formatTransferSubtitle(task)}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = when (task.status) {
+                            TransferStatus.FAILED -> MaterialTheme.colorScheme.error
+                            TransferStatus.PAUSED -> MaterialTheme.colorScheme.tertiary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (task.status == TransferStatus.RUNNING || task.status == TransferStatus.QUEUED) {
+                    IconButton(onClick = onPause, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.Pause, contentDescription = "Pause transfer", modifier = Modifier.size(20.dp))
+                    }
+                }
+                IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Cancel transfer", modifier = Modifier.size(20.dp))
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = { animatedProgress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(999.dp)),
                 color = if (task.status == TransferStatus.FAILED) {
                     MaterialTheme.colorScheme.error
                 } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
+                    MaterialTheme.colorScheme.primary
                 },
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
             )
-            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (task.status == TransferStatus.RUNNING || task.status == TransferStatus.QUEUED) {
-                    TextButton(onClick = onPause) { Text("Pause") }
-                }
-                TextButton(onClick = onCancel) { Text("Cancel") }
-            }
         }
     }
 }
+
+private fun transferFileIcon(mimeType: String, name: String): ImageVector {
+    val lowerMime = mimeType.lowercase()
+    val lowerName = name.lowercase()
+    return when {
+        lowerMime.startsWith("image/") ||
+            lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg") ||
+            lowerName.endsWith(".png") || lowerName.endsWith(".webp") || lowerName.endsWith(".heic") ->
+            Icons.Rounded.Image
+        lowerMime.startsWith("video/") ||
+            lowerName.endsWith(".mp4") || lowerName.endsWith(".mkv") || lowerName.endsWith(".mov") ->
+            Icons.Rounded.Videocam
+        else -> Icons.Rounded.Description
+    }
+}
+
+private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
 private fun transferSortOrder(status: TransferStatus): Int = when (status) {
     TransferStatus.RUNNING -> 0
