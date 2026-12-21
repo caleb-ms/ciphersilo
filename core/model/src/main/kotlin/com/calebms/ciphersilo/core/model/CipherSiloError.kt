@@ -7,27 +7,46 @@ package com.calebms.ciphersilo.core.model
  */
 sealed class CipherSiloError(
     open val message: String,
-    open val cause: Throwable? = null
+    open val cause: Throwable? = null,
+    open val diagnosticCode: String? = null
 ) {
-    sealed class AuthError(message: String, cause: Throwable? = null) :
-        CipherSiloError(message, cause) {
-        data class InvalidCredentials(override val message: String = "Invalid bucket credentials") :
-            AuthError(message)
+    sealed class AuthError(
+        message: String,
+        cause: Throwable? = null,
+        diagnosticCode: String? = null
+    ) : CipherSiloError(message, cause, diagnosticCode) {
+        data class InvalidCredentials(
+            override val message: String = "Invalid bucket credentials",
+            override val diagnosticCode: String? = null
+        ) : AuthError(message, diagnosticCode = diagnosticCode)
 
-        data class AccessDenied(override val message: String = "Bucket access denied") :
-            AuthError(message)
+        data class AccessDenied(
+            override val message: String = "Bucket access denied",
+            override val diagnosticCode: String? = "AccessDenied"
+        ) : AuthError(message, diagnosticCode = diagnosticCode)
+
+        data class RegionMismatch(
+            override val message: String = "Region mismatch detected",
+            override val diagnosticCode: String? = "AuthorizationHeaderMalformed"
+        ) : AuthError(message, diagnosticCode = diagnosticCode)
 
         data class ClockSkew(
-            override val message: String = "Check your phone's automatic date & time setting"
-        ) : AuthError(message)
+            override val message: String = "Check your phone's automatic date & time setting",
+            override val diagnosticCode: String? = "RequestTimeTooSkewed"
+        ) : AuthError(message, diagnosticCode = diagnosticCode)
 
         data object VaultLocked : AuthError("Vault is locked")
     }
 
-    sealed class NetworkError(message: String, cause: Throwable? = null) :
-        CipherSiloError(message, cause) {
-        data class Offline(override val message: String = "No network connection") :
-            NetworkError(message)
+    sealed class NetworkError(
+        message: String,
+        cause: Throwable? = null,
+        diagnosticCode: String? = null
+    ) : CipherSiloError(message, cause, diagnosticCode) {
+        data class Offline(
+            override val message: String = "No network connection",
+            override val diagnosticCode: String? = null
+        ) : NetworkError(message, diagnosticCode = diagnosticCode)
 
         data class Timeout(
             override val message: String = "Request timed out",
@@ -40,7 +59,10 @@ sealed class CipherSiloError(
             val statusCode: Int,
             val providerCode: String? = null,
             override val message: String
-        ) : NetworkError(message)
+        ) : NetworkError(message) {
+            override val diagnosticCode: String?
+                get() = providerCode ?: "HTTP_$statusCode"
+        }
     }
 
     sealed class CryptoError(message: String, cause: Throwable? = null) :
@@ -70,8 +92,10 @@ sealed class CipherSiloError(
 
     sealed class StorageError(message: String, cause: Throwable? = null) :
         CipherSiloError(message, cause) {
-        data class BucketNotFound(override val message: String = "Bucket not found") :
-            StorageError(message)
+        data class BucketNotFound(
+            override val message: String = "Bucket not found",
+            override val diagnosticCode: String? = "NoSuchBucket"
+        ) : StorageError(message)
 
         data class ObjectNotFound(val key: String) : StorageError("Object not found")
         data class InsufficientDiskSpace(val requiredBytes: Long, val availableBytes: Long) :

@@ -129,4 +129,47 @@ class OkHttpS3MockServerTest {
             .build()
         client.newCall(req).execute().close()
     }
+
+    @Test
+    fun mapsSpecificS3ErrorCodesWithDiagnostics() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(403)
+                .setBody("<Error><Code>SignatureDoesNotMatch</Code><Message>Signature mismatch</Message></Error>")
+        )
+        val sigErr = provider.listObjects(maxKeys = 1).errorOrNull()
+        assertTrue(sigErr is CipherSiloError.AuthError.InvalidCredentials)
+        assertEquals("SignatureDoesNotMatch", sigErr!!.diagnosticCode)
+
+        server.enqueue(
+            MockResponse().setResponseCode(403)
+                .setBody("<Error><Code>InvalidAccessKeyId</Code><Message>Unknown key</Message></Error>")
+        )
+        val keyErr = provider.listObjects(maxKeys = 1).errorOrNull()
+        assertTrue(keyErr is CipherSiloError.AuthError.InvalidCredentials)
+        assertEquals("InvalidAccessKeyId", keyErr!!.diagnosticCode)
+
+        server.enqueue(
+            MockResponse().setResponseCode(400)
+                .setBody("<Error><Code>AuthorizationHeaderMalformed</Code><Message>Wrong region</Message></Error>")
+        )
+        val regionErr = provider.listObjects(maxKeys = 1).errorOrNull()
+        assertTrue(regionErr is CipherSiloError.AuthError.RegionMismatch)
+        assertEquals("AuthorizationHeaderMalformed", regionErr!!.diagnosticCode)
+
+        server.enqueue(
+            MockResponse().setResponseCode(403)
+                .setBody("<Error><Code>AccessDenied</Code><Message>Denied</Message></Error>")
+        )
+        val deniedErr = provider.listObjects(maxKeys = 1).errorOrNull()
+        assertTrue(deniedErr is CipherSiloError.AuthError.AccessDenied)
+        assertEquals("AccessDenied", deniedErr!!.diagnosticCode)
+
+        server.enqueue(
+            MockResponse().setResponseCode(404)
+                .setBody("<Error><Code>NoSuchBucket</Code><Message>Missing bucket</Message></Error>")
+        )
+        val bucketErr = provider.listObjects(maxKeys = 1).errorOrNull()
+        assertTrue(bucketErr is CipherSiloError.StorageError.BucketNotFound)
+        assertEquals("NoSuchBucket", bucketErr!!.diagnosticCode)
+    }
 }

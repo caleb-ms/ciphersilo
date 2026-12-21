@@ -42,6 +42,8 @@ data class OnboardingUiState(
     val step: OnboardingStep = OnboardingStep.WELCOME,
     val selectedPreset: ProviderPreset = ProviderPreset.CLOUDFLARE_R2,
     val endpointUrl: String = "",
+    val r2AccountId: String = "",
+    val useCustomEndpointOverride: Boolean = false,
     val bucketName: String = "",
     val region: String = ProviderPreset.CLOUDFLARE_R2.defaultRegion,
     val addressingStyle: AddressingStyle = ProviderPreset.CLOUDFLARE_R2.defaultAddressingStyle,
@@ -49,6 +51,8 @@ data class OnboardingUiState(
     val secretAccessKey: String = "",
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
+    val errorActionHint: String? = null,
+    val errorDiagnosticDetail: String? = null,
     val infoMessage: String? = null,
     val existingVaultSummary: VaultEnvelopeSummary? = null,
     // Passphrase & creation fields (cleared automatically on COMPLETE)
@@ -90,23 +94,66 @@ class OnboardingController(
     val state: StateFlow<OnboardingUiState> = _state.asStateFlow()
 
     fun startOnboarding() {
-        _state.update { it.copy(step = OnboardingStep.CHOOSE_PROVIDER, errorMessage = null) }
+        _state.update {
+            it.copy(
+                step = OnboardingStep.CHOOSE_PROVIDER,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
+            )
+        }
     }
 
     fun selectProvider(preset: ProviderPreset) {
-        _state.update {
-            it.copy(
+        _state.update { current ->
+            val newRegion: String
+            val newEndpoint: String
+            val newOverride: Boolean
+            when (preset) {
+                ProviderPreset.CLOUDFLARE_R2 -> {
+                    newRegion = "auto"
+                    newEndpoint = buildR2Endpoint(current.r2AccountId)
+                    newOverride = false
+                }
+                ProviderPreset.AWS_S3 -> {
+                    newRegion = preset.defaultRegion
+                    newEndpoint = buildAwsEndpoint(newRegion)
+                    newOverride = false
+                }
+                ProviderPreset.BACKBLAZE_B2 -> {
+                    newRegion = ""
+                    newEndpoint = ""
+                    newOverride = false
+                }
+                ProviderPreset.CUSTOM_S3 -> {
+                    newRegion = preset.defaultRegion
+                    newEndpoint = ""
+                    newOverride = true
+                }
+            }
+            current.copy(
                 selectedPreset = preset,
-                region = preset.defaultRegion,
+                region = newRegion,
+                endpointUrl = newEndpoint,
+                useCustomEndpointOverride = newOverride,
                 addressingStyle = preset.defaultAddressingStyle,
                 step = OnboardingStep.PROVIDER_GUIDE,
-                errorMessage = null
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
             )
         }
     }
 
     fun proceedToCredentials() {
-        _state.update { it.copy(step = OnboardingStep.CREDENTIALS_PROBE, errorMessage = null) }
+        _state.update {
+            it.copy(
+                step = OnboardingStep.CREDENTIALS_PROBE,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
+            )
+        }
     }
 
     fun goBack() {
@@ -124,7 +171,49 @@ class OnboardingController(
                 OnboardingStep.EXISTING_VAULT_NEW_DEVICE_RULES -> OnboardingStep.EXISTING_VAULT_NEW_DEVICE_RULES
                 OnboardingStep.COMPLETE -> OnboardingStep.COMPLETE
             }
-            current.copy(step = prev, errorMessage = null, infoMessage = null)
+            current.copy(
+                step = prev,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null,
+                infoMessage = null
+            )
+        }
+    }
+
+    fun updateR2AccountId(rawInput: String) {
+        val trimmed = rawInput.trim()
+        val extracted = parseR2AccountIdFromUrl(trimmed) ?: trimmed
+        _state.update { current ->
+            current.copy(
+                r2AccountId = extracted,
+                region = "auto",
+                endpointUrl = if (!current.useCustomEndpointOverride) buildR2Endpoint(extracted) else current.endpointUrl,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
+            )
+        }
+    }
+
+    fun toggleCustomEndpointOverride(enabled: Boolean) {
+        _state.update { current ->
+            val updatedEndpoint = if (!enabled) {
+                when (current.selectedPreset) {
+                    ProviderPreset.CLOUDFLARE_R2 -> buildR2Endpoint(current.r2AccountId)
+                    ProviderPreset.AWS_S3 -> buildAwsEndpoint(current.region)
+                    else -> current.endpointUrl
+                }
+            } else {
+                current.endpointUrl
+            }
+            current.copy(
+                useCustomEndpointOverride = enabled,
+                endpointUrl = updatedEndpoint,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
+            )
         }
     }
 
@@ -136,15 +225,43 @@ class OnboardingController(
         accessKeyId: String? = null,
         secretAccessKey: String? = null
     ) {
-        _state.update {
-            it.copy(
-                endpointUrl = endpointUrl ?: it.endpointUrl,
-                bucketName = bucketName ?: it.bucketName,
-                region = region ?: it.region,
-                addressingStyle = addressingStyle ?: it.addressingStyle,
-                accessKeyId = accessKeyId ?: it.accessKeyId,
-                secretAccessKey = secretAccessKey ?: it.secretAccessKey,
-                errorMessage = null
+        _state.update { current ->
+            val nextEndpointRaw = endpointUrl ?: current.endpointUrl
+            var nextRegion = region ?: current.region
+            var nextEndpoint = nextEndpointRaw
+            var nextR2AccountId = current.r2AccountId
+
+            when (current.selectedPreset) {
+                ProviderPreset.BACKBLAZE_B2 -> {
+                    if (endpointUrl != null) {
+                        nextRegion = parseBackblazeRegion(endpointUrl).orEmpty()
+                    }
+                }
+                ProviderPreset.CLOUDFLARE_R2 -> {
+                    nextRegion = "auto"
+                    if (endpointUrl != null && nextR2AccountId.isBlank()) {
+                        parseR2AccountIdFromUrl(endpointUrl)?.let { nextR2AccountId = it }
+                    }
+                }
+                ProviderPreset.AWS_S3 -> {
+                    if (region != null && !current.useCustomEndpointOverride) {
+                        nextEndpoint = buildAwsEndpoint(region)
+                    }
+                }
+                ProviderPreset.CUSTOM_S3 -> Unit
+            }
+
+            current.copy(
+                endpointUrl = nextEndpoint,
+                r2AccountId = nextR2AccountId,
+                bucketName = bucketName ?: current.bucketName,
+                region = nextRegion,
+                addressingStyle = addressingStyle ?: current.addressingStyle,
+                accessKeyId = accessKeyId ?: current.accessKeyId,
+                secretAccessKey = secretAccessKey ?: current.secretAccessKey,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
             )
         }
     }
@@ -152,11 +269,31 @@ class OnboardingController(
     suspend fun probeConnection() {
         val current = _state.value
         val config = buildBucketConfig(current) ?: run {
-            _state.update { it.copy(errorMessage = "Please fill in endpoint, bucket name, access key, and secret key.") }
+            val missingMsg = when (current.selectedPreset) {
+                ProviderPreset.BACKBLAZE_B2 -> "Please fill in Endpoint, Bucket Name, keyID, and applicationKey."
+                ProviderPreset.CLOUDFLARE_R2 -> "Please fill in Account ID (or Endpoint), Bucket Name, Access Key ID, and Secret Access Key."
+                ProviderPreset.AWS_S3 -> "Please fill in Region, Bucket Name, Access Key ID, and Secret Access Key."
+                ProviderPreset.CUSTOM_S3 -> "Please fill in Endpoint URL, Bucket Name, Access Key ID, and Secret Access Key."
+            }
+            _state.update {
+                it.copy(
+                    errorMessage = missingMsg,
+                    errorActionHint = null,
+                    errorDiagnosticDetail = null
+                )
+            }
             return
         }
 
-        _state.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+        _state.update {
+            it.copy(
+                isLoading = true,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null,
+                infoMessage = null
+            )
+        }
         when (val result = gateway.probeBucket(config)) {
             is CipherSiloResult.Success -> {
                 val probe = result.value
@@ -180,8 +317,14 @@ class OnboardingController(
                 }
             }
             is CipherSiloResult.Failure -> {
+                val (msg, hint, diag) = mapUserError(result.error, current, config.region)
                 _state.update {
-                    it.copy(isLoading = false, errorMessage = mapUserError(result.error))
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = msg,
+                        errorActionHint = hint,
+                        errorDiagnosticDetail = diag
+                    )
                 }
             }
         }
@@ -190,12 +333,25 @@ class OnboardingController(
     fun updateNewPassphrase(passphrase: String) {
         val strength = gateway.evaluatePassphraseStrength(passphrase.toCharArray())
         _state.update {
-            it.copy(passphrase = passphrase, passphraseStrength = strength, errorMessage = null)
+            it.copy(
+                passphrase = passphrase,
+                passphraseStrength = strength,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
+            )
         }
     }
 
     fun updateConfirmPassphrase(confirm: String) {
-        _state.update { it.copy(confirmPassphrase = confirm, errorMessage = null) }
+        _state.update {
+            it.copy(
+                confirmPassphrase = confirm,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
+            )
+        }
     }
 
     suspend fun createNewVault() {
@@ -213,7 +369,14 @@ class OnboardingController(
             return
         }
 
-        _state.update { it.copy(isLoading = true, errorMessage = null) }
+        _state.update {
+            it.copy(
+                isLoading = true,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
+            )
+        }
         val passChars = current.passphrase.toCharArray()
         val result = try {
             gateway.initializeNewVault(
@@ -253,8 +416,14 @@ class OnboardingController(
                 }
             }
             is CipherSiloResult.Failure -> {
+                val (msg, hint, diag) = mapUserError(result.error, current, config.region)
                 _state.update {
-                    it.copy(isLoading = false, errorMessage = mapUserError(result.error))
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = msg,
+                        errorActionHint = hint,
+                        errorDiagnosticDetail = diag
+                    )
                 }
             }
         }
@@ -265,6 +434,8 @@ class OnboardingController(
             it.copy(
                 step = OnboardingStep.NEW_VAULT_VERIFY_WORDS,
                 errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null,
                 infoMessage = null
             )
         }
@@ -274,7 +445,9 @@ class OnboardingController(
         _state.update {
             it.copy(
                 verificationAnswers = it.verificationAnswers + (wordIndex to value),
-                errorMessage = null
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
             )
         }
     }
@@ -294,7 +467,12 @@ class OnboardingController(
             return
         }
         _state.update {
-            it.copy(step = OnboardingStep.NEW_VAULT_DEFAULTS, errorMessage = null)
+            it.copy(
+                step = OnboardingStep.NEW_VAULT_DEFAULTS,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
+            )
         }
     }
 
@@ -327,15 +505,36 @@ class OnboardingController(
     }
 
     fun setUnlockMode(mode: UnlockMode) {
-        _state.update { it.copy(unlockMode = mode, errorMessage = null) }
+        _state.update {
+            it.copy(
+                unlockMode = mode,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
+            )
+        }
     }
 
     fun updateUnlockPassphrase(value: String) {
-        _state.update { it.copy(unlockPassphrase = value, errorMessage = null) }
+        _state.update {
+            it.copy(
+                unlockPassphrase = value,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
+            )
+        }
     }
 
     fun updateUnlockRecoveryInput(value: String) {
-        _state.update { it.copy(unlockRecoveryInput = value, errorMessage = null) }
+        _state.update {
+            it.copy(
+                unlockRecoveryInput = value,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
+            )
+        }
     }
 
     suspend fun loadSavedPassphraseFromCredentialManager() {
@@ -360,7 +559,15 @@ class OnboardingController(
             return
         }
 
-        _state.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+        _state.update {
+            it.copy(
+                isLoading = true,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null,
+                infoMessage = null
+            )
+        }
         val result = when (current.unlockMode) {
             UnlockMode.PASSPHRASE -> {
                 val passChars = current.unlockPassphrase.toCharArray()
@@ -395,13 +602,21 @@ class OnboardingController(
                         isLoading = false,
                         restoredFileCount = result.value,
                         step = OnboardingStep.EXISTING_VAULT_NEW_DEVICE_RULES,
-                        errorMessage = null
+                        errorMessage = null,
+                        errorActionHint = null,
+                        errorDiagnosticDetail = null
                     )
                 }
             }
             is CipherSiloResult.Failure -> {
+                val (msg, hint, diag) = mapUserError(result.error, current, config.region)
                 _state.update {
-                    it.copy(isLoading = false, errorMessage = mapUserError(result.error))
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = msg,
+                        errorActionHint = hint,
+                        errorDiagnosticDetail = diag
+                    )
                 }
             }
         }
@@ -421,24 +636,46 @@ class OnboardingController(
                 verificationAnswers = emptyMap(),
                 unlockPassphrase = "",
                 unlockRecoveryInput = "",
-                errorMessage = null
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
             )
         }
     }
 
     private fun buildBucketConfig(state: OnboardingUiState): BucketConfig? {
-        val endpoint = state.endpointUrl.trim()
+        val rawEndpoint = when {
+            state.selectedPreset == ProviderPreset.CLOUDFLARE_R2 &&
+                !state.useCustomEndpointOverride &&
+                state.endpointUrl.isBlank() &&
+                state.r2AccountId.isNotBlank() -> buildR2Endpoint(state.r2AccountId)
+            state.selectedPreset == ProviderPreset.AWS_S3 &&
+                !state.useCustomEndpointOverride &&
+                state.endpointUrl.isBlank() -> buildAwsEndpoint(state.region)
+            else -> state.endpointUrl
+        }.trim()
+
         val bucket = state.bucketName.trim()
         val accessKey = state.accessKeyId.trim()
         val secretKey = state.secretAccessKey.trim()
-        if (endpoint.isEmpty() || bucket.isEmpty() || accessKey.isEmpty() || secretKey.isEmpty()) {
+        if (rawEndpoint.isEmpty() || bucket.isEmpty() || accessKey.isEmpty() || secretKey.isEmpty()) {
             return null
         }
+
+        val normalizedEndpoint = normalizeEndpointUrl(rawEndpoint)
+        val effectiveRegion = when (state.selectedPreset) {
+            ProviderPreset.CLOUDFLARE_R2 -> "auto"
+            ProviderPreset.BACKBLAZE_B2 -> state.region.trim()
+                .ifEmpty { parseBackblazeRegion(normalizedEndpoint).orEmpty() }
+                .ifEmpty { state.selectedPreset.defaultRegion }
+            else -> state.region.trim().ifEmpty { state.selectedPreset.defaultRegion }
+        }
+
         return BucketConfig(
             preset = state.selectedPreset,
-            endpointUrl = endpoint.trimEnd('/'),
+            endpointUrl = normalizedEndpoint,
             bucketName = bucket,
-            region = state.region.trim().ifEmpty { state.selectedPreset.defaultRegion },
+            region = effectiveRegion,
             addressingStyle = state.addressingStyle,
             credentials = StorageCredentials(accessKeyId = accessKey, secretAccessKey = secretKey)
         )
@@ -446,8 +683,7 @@ class OnboardingController(
 
     private fun buildDefaultRules(state: OnboardingUiState): List<BackupRule> {
         val now = clockEpochMs()
-        val rules = mutableListOf<BackupRule>()
-        rules.add(
+        return listOf(
             BackupRule(
                 ruleId = "default-dcim-camera",
                 sourceType = BackupSourceType.MEDIASTORE_BUCKET,
@@ -457,9 +693,7 @@ class OnboardingController(
                 enabled = state.backupCameraEnabled,
                 includeVideos = state.includeVideos,
                 createdAtEpochMs = now
-            )
-        )
-        rules.add(
+            ),
             BackupRule(
                 ruleId = "default-screenshots",
                 sourceType = BackupSourceType.MEDIASTORE_BUCKET,
@@ -471,7 +705,6 @@ class OnboardingController(
                 createdAtEpochMs = now
             )
         )
-        return rules
     }
 
     private fun buildSyncPreferences(state: OnboardingUiState): SyncPreferences = SyncPreferences(
@@ -481,21 +714,105 @@ class OnboardingController(
         biometricLockEnabled = state.biometricLockEnabled
     )
 
-    private fun mapUserError(error: CipherSiloError): String = when (error) {
-        is CipherSiloError.AuthError.ClockSkew ->
-            "Check your phone's automatic date & time setting."
-        is CipherSiloError.AuthError.InvalidCredentials ->
-            "Invalid access key or secret key. Double-check your bucket credentials."
-        is CipherSiloError.AuthError.AccessDenied ->
-            "Access denied. Confirm your API key has Read & Write access scoped to this bucket."
-        is CipherSiloError.StorageError.BucketNotFound ->
-            "Bucket not found. Check the bucket name, endpoint URL, and region."
-        is CipherSiloError.CryptoError.WrongPassphraseOrKey ->
-            "Incorrect passphrase or recovery key."
-        is CipherSiloError.CryptoError.InvalidMnemonic ->
-            "Invalid 24-word BIP39 recovery key."
-        is CipherSiloError.VaultError.AlreadyExists ->
-            "An existing vault was detected in this bucket and will not be overwritten."
-        else -> error.message
+    private fun mapUserError(
+        error: CipherSiloError,
+        state: OnboardingUiState,
+        effectiveRegion: String
+    ): Triple<String, String?, String?> {
+        val isB2 = state.selectedPreset == ProviderPreset.BACKBLAZE_B2
+        val keyIdLabel = if (isB2) "keyID" else "Access Key ID"
+        val secretLabel = if (isB2) "applicationKey" else "Secret Access Key"
+        val code = error.diagnosticCode
+        val diagnostic = if (!code.isNullOrBlank()) {
+            "Code: $code · Region: ${effectiveRegion.ifBlank { "auto" }}"
+        } else {
+            null
+        }
+
+        return when {
+            code == "SignatureDoesNotMatch" -> Triple(
+                "Secret key or region doesn't match.",
+                "Re-check $secretLabel and confirm the region matches your bucket endpoint.",
+                diagnostic
+            )
+            code == "AuthorizationHeaderMalformed" || error is CipherSiloError.AuthError.RegionMismatch -> Triple(
+                "Region mismatch detected.",
+                "Your endpoint region and signing region don't match.",
+                diagnostic
+            )
+            code == "InvalidAccessKeyId" -> Triple(
+                "Key ID not recognized.",
+                "Double-check $keyIdLabel (no leading or trailing spaces).",
+                diagnostic
+            )
+            error is CipherSiloError.AuthError.AccessDenied || code == "AccessDenied" -> Triple(
+                "This key doesn't have permission for this bucket.",
+                "Confirm the key has Read & Write access scoped to this exact bucket.",
+                diagnostic
+            )
+            error is CipherSiloError.StorageError.BucketNotFound || code == "NoSuchBucket" -> Triple(
+                "Bucket not found.",
+                "Check spelling and make sure the endpoint region matches where the bucket lives.",
+                diagnostic
+            )
+            error is CipherSiloError.AuthError.ClockSkew || code == "RequestTimeTooSkewed" -> Triple(
+                "Phone clock is out of sync.",
+                "Enable Automatic date & time in Android Settings.",
+                diagnostic
+            )
+            error is CipherSiloError.NetworkError.Offline || code == "UnknownHostException" -> Triple(
+                "Could not reach the endpoint URL.",
+                "Check your internet connection and verify the endpoint URL format.",
+                diagnostic
+            )
+            error is CipherSiloError.CryptoError.WrongPassphraseOrKey -> Triple(
+                "Incorrect passphrase or recovery key.",
+                null,
+                diagnostic
+            )
+            error is CipherSiloError.CryptoError.InvalidMnemonic -> Triple(
+                "Invalid 24-word BIP39 recovery key.",
+                null,
+                diagnostic
+            )
+            error is CipherSiloError.VaultError.AlreadyExists -> Triple(
+                "An existing vault was detected in this bucket and will not be overwritten.",
+                null,
+                diagnostic
+            )
+            else -> Triple(error.message, null, diagnostic)
+        }
+    }
+
+    companion object {
+        private val BACKBLAZE_REGION_REGEX = Regex("""(?i)s3\.([a-z0-9-]+)\.backblazeb2\.com""")
+        private val R2_URL_ACCOUNT_REGEX = Regex("""(?i)^https?://([a-z0-9-]+)\.r2\.cloudflarestorage\.com/?.*$""")
+
+        fun parseBackblazeRegion(endpoint: String): String? =
+            BACKBLAZE_REGION_REGEX.find(endpoint.trim())?.groupValues?.getOrNull(1)?.lowercase(Locale.ROOT)
+
+        fun parseR2AccountIdFromUrl(input: String): String? =
+            R2_URL_ACCOUNT_REGEX.find(input.trim())?.groupValues?.getOrNull(1)
+
+        fun buildR2Endpoint(accountId: String): String {
+            val clean = accountId.trim()
+            return if (clean.isEmpty()) "" else "https://$clean.r2.cloudflarestorage.com"
+        }
+
+        fun buildAwsEndpoint(region: String): String {
+            val clean = region.trim()
+            return if (clean.isEmpty()) "" else "https://s3.$clean.amazonaws.com"
+        }
+
+        fun normalizeEndpointUrl(raw: String): String {
+            val trimmed = raw.trim().trimEnd('/')
+            return if (trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true)
+            ) {
+                trimmed
+            } else {
+                "https://$trimmed"
+            }
+        }
     }
 }

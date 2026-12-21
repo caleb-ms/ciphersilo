@@ -498,14 +498,19 @@ class OkHttpS3StorageProvider(
         val message = xmlMessage ?: response.message.ifBlank { "HTTP ${response.code}" }
 
         val error: CipherSiloError = when {
-            response.code == 403 && code == "RequestTimeTooSkewed" ->
-                CipherSiloError.AuthError.ClockSkew()
-            response.code == 403 && code in setOf("InvalidAccessKeyId", "SignatureDoesNotMatch") ->
-                CipherSiloError.AuthError.InvalidCredentials(message)
+            code == "RequestTimeTooSkewed" ->
+                CipherSiloError.AuthError.ClockSkew(diagnosticCode = code)
+            code == "AuthorizationHeaderMalformed" ->
+                CipherSiloError.AuthError.RegionMismatch(message = message, diagnosticCode = code)
+            code in setOf("InvalidAccessKeyId", "SignatureDoesNotMatch") ->
+                CipherSiloError.AuthError.InvalidCredentials(message = message, diagnosticCode = code)
             response.code == 403 ->
-                CipherSiloError.AuthError.AccessDenied(message)
+                CipherSiloError.AuthError.AccessDenied(
+                    message = message,
+                    diagnosticCode = code ?: "AccessDenied"
+                )
             response.code == 404 && code == "NoSuchBucket" ->
-                CipherSiloError.StorageError.BucketNotFound(message)
+                CipherSiloError.StorageError.BucketNotFound(message = message, diagnosticCode = code)
             response.code == 404 && key != null ->
                 CipherSiloError.StorageError.ObjectNotFound(key)
             response.code == 400 && code == "EntityTooSmall" ->
@@ -522,7 +527,14 @@ class OkHttpS3StorageProvider(
 
     private fun mapIoException(io: IOException): CipherSiloError = when (io) {
         is SocketTimeoutException -> CipherSiloError.NetworkError.Timeout(cause = io)
-        is UnknownHostException, is ConnectException -> CipherSiloError.NetworkError.Offline()
+        is UnknownHostException -> CipherSiloError.NetworkError.Offline(
+            message = "Could not reach the endpoint URL.",
+            diagnosticCode = "UnknownHostException"
+        )
+        is ConnectException -> CipherSiloError.NetworkError.Offline(
+            message = "Could not connect to the endpoint URL.",
+            diagnosticCode = "ConnectException"
+        )
         else -> CipherSiloError.StorageError.IoFailure(io.message ?: "Network I/O failure", io)
     }
 

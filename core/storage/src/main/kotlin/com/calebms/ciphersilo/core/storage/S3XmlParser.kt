@@ -111,14 +111,18 @@ object S3XmlParser {
     }
 
     private fun parseDocument(xml: String): Document {
+        val upper = xml.uppercase()
+        if (upper.contains("<!DOCTYPE") || upper.contains("<!ENTITY")) {
+            throw IllegalArgumentException("XML DOCTYPE/ENTITY declarations are forbidden")
+        }
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = false
-            setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
+            trySetFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
             trySetFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
             trySetFeature("http://xml.org/sax/features/external-general-entities", false)
             trySetFeature("http://xml.org/sax/features/external-parameter-entities", false)
             trySetFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
-            isExpandEntityReferences = false
+            runCatching { isExpandEntityReferences = false }
         }
         return factory.newDocumentBuilder().parse(InputSource(StringReader(xml)))
     }

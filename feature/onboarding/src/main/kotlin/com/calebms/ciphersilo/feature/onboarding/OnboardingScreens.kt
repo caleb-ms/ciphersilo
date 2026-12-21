@@ -13,8 +13,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -24,7 +29,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
@@ -33,11 +42,13 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.calebms.ciphersilo.core.model.AddressingStyle
 import com.calebms.ciphersilo.core.model.NetworkConstraint
+import com.calebms.ciphersilo.core.model.ProviderPreset
 import kotlinx.coroutines.launch
 
 @Composable
@@ -64,12 +75,32 @@ fun OnboardingFlow(
     ) {
         state.errorMessage?.let { msg ->
             Card(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = msg,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(12.dp)
-                )
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = msg,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    state.errorActionHint?.let { hint ->
+                        Text(
+                            text = hint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    state.errorDiagnosticDetail?.let { diag ->
+                        Text(
+                            text = diag,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
         }
         state.infoMessage?.let { msg ->
@@ -160,7 +191,7 @@ private fun WelcomeStep(
 
 @Composable
 private fun ChooseProviderStep(
-    onSelect: (com.calebms.ciphersilo.core.model.ProviderPreset) -> Unit,
+    onSelect: (ProviderPreset) -> Unit,
     onBack: () -> Unit
 ) {
     Text("Choose Storage Provider", style = MaterialTheme.typography.headlineMedium)
@@ -182,44 +213,352 @@ private fun ProviderGuideStep(
     onContinue: () -> Unit,
     onBack: () -> Unit
 ) {
-    Text("${guide.preset.displayName} Setup Checklist", style = MaterialTheme.typography.headlineMedium)
-    guide.steps.forEachIndexed { idx, step ->
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+
+    Text("${guide.preset.displayName} Setup Guide", style = MaterialTheme.typography.headlineMedium)
+    guide.cards.forEachIndexed { idx, card ->
         Card(modifier = Modifier.fillMaxWidth()) {
-            Text("${idx + 1}. $step", modifier = Modifier.padding(14.dp))
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "${idx + 1}. ${card.title}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                card.bullets.forEach { bullet ->
+                    Text(
+                        text = "• $bullet",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+                card.warningNote?.let { warning ->
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "⚠ $warning",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+            }
         }
     }
+
+    if (guide.optionalJsonSnippet != null) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = guide.optionalJsonSnippetTitle ?: "Policy JSON",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = guide.optionalJsonSnippet,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace
+                )
+                OutlinedButton(
+                    onClick = { clipboard.setText(AnnotatedString(guide.optionalJsonSnippet)) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Copy IAM Policy")
+                }
+            }
+        }
+    }
+
     Button(onClick = onContinue, modifier = Modifier.fillMaxWidth()) { Text("Enter Credentials") }
     TextButton(onClick = onBack) { Text("Back") }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CredentialsStep(
     state: OnboardingUiState,
     controller: OnboardingController,
     onTestConnection: () -> Unit
 ) {
-    Text("Bucket Credentials", style = MaterialTheme.typography.headlineMedium)
-    OutlinedTextField(
-        value = state.endpointUrl,
-        onValueChange = { controller.updateCredentials(endpointUrl = it) },
-        label = { Text("Endpoint URL") },
-        modifier = Modifier.fillMaxWidth(),
-        singleLine = true
-    )
-    OutlinedTextField(
-        value = state.bucketName,
-        onValueChange = { controller.updateCredentials(bucketName = it) },
-        label = { Text("Bucket Name") },
-        modifier = Modifier.fillMaxWidth(),
-        singleLine = true
-    )
-    OutlinedTextField(
-        value = state.region,
-        onValueChange = { controller.updateCredentials(region = it) },
-        label = { Text("Region") },
-        modifier = Modifier.fillMaxWidth(),
-        singleLine = true
-    )
+    var showAdvanced by rememberSaveable(state.selectedPreset) {
+        mutableStateOf(state.selectedPreset == ProviderPreset.CUSTOM_S3)
+    }
+
+    Text("${state.selectedPreset.displayName} Credentials", style = MaterialTheme.typography.headlineMedium)
+
+    when (state.selectedPreset) {
+        ProviderPreset.BACKBLAZE_B2 -> {
+            OutlinedTextField(
+                value = state.endpointUrl,
+                onValueChange = { controller.updateCredentials(endpointUrl = it) },
+                label = { Text("S3 Endpoint URL") },
+                supportingText = { Text("e.g., https://s3.eu-central-003.backblazeb2.com") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = state.bucketName,
+                onValueChange = { controller.updateCredentials(bucketName = it) },
+                label = { Text("Bucket Name") },
+                supportingText = { Text("Exact name shown on your bucket card") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = state.region,
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("Region (Auto-detected)") },
+                supportingText = {
+                    Text(
+                        if (state.region.isBlank()) "Auto-filled from your S3 Endpoint URL"
+                        else "Detected automatically from endpoint URL"
+                    )
+                },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = state.accessKeyId,
+                onValueChange = { controller.updateCredentials(accessKeyId = it) },
+                label = { Text("keyID (Access Key ID)") },
+                supportingText = { Text("Starts with 003... or 005... — ignore keyName") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = state.secretAccessKey,
+                onValueChange = { controller.updateCredentials(secretAccessKey = it) },
+                label = { Text("applicationKey (Secret Key)") },
+                supportingText = { Text("Shown only once when creating the key") },
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+        }
+
+        ProviderPreset.CLOUDFLARE_R2 -> {
+            if (!state.useCustomEndpointOverride) {
+                OutlinedTextField(
+                    value = state.r2AccountId,
+                    onValueChange = { controller.updateR2AccountId(it) },
+                    label = { Text("Account ID") },
+                    supportingText = {
+                        val preview = if (state.r2AccountId.isNotBlank()) {
+                            "Endpoint: ${OnboardingController.buildR2Endpoint(state.r2AccountId)}"
+                        } else {
+                            "Found in the R2 Overview right sidebar"
+                        }
+                        Text(preview)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+            } else {
+                OutlinedTextField(
+                    value = state.endpointUrl,
+                    onValueChange = { controller.updateCredentials(endpointUrl = it) },
+                    label = { Text("S3 Endpoint URL") },
+                    supportingText = { Text("e.g., https://<accountId>.r2.cloudflarestorage.com") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+            }
+            OutlinedTextField(
+                value = state.bucketName,
+                onValueChange = { controller.updateCredentials(bucketName = it) },
+                label = { Text("Bucket Name") },
+                supportingText = { Text("Exact lowercase bucket name") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            Text(
+                text = "Region: auto (locked for Cloudflare R2)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedTextField(
+                value = state.accessKeyId,
+                onValueChange = { controller.updateCredentials(accessKeyId = it) },
+                label = { Text("Access Key ID") },
+                supportingText = { Text("32-char hex string from API Token screen") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = state.secretAccessKey,
+                onValueChange = { controller.updateCredentials(secretAccessKey = it) },
+                label = { Text("Secret Access Key") },
+                supportingText = { Text("Shown only once — do not paste the REST Token value") },
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+        }
+
+        ProviderPreset.AWS_S3 -> {
+            var regionExpanded by remember { mutableStateOf(false) }
+            ExposedDropdownMenuBox(
+                expanded = regionExpanded,
+                onExpandedChange = { regionExpanded = !regionExpanded },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedTextField(
+                    value = state.region,
+                    onValueChange = { controller.updateCredentials(region = it) },
+                    label = { Text("AWS Region") },
+                    supportingText = {
+                        val endpointPreview = if (state.useCustomEndpointOverride) {
+                            state.endpointUrl
+                        } else {
+                            OnboardingController.buildAwsEndpoint(state.region)
+                        }
+                        Text("Endpoint: $endpointPreview")
+                    },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = regionExpanded) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .menuAnchor(MenuAnchorType.PrimaryEditable)
+                )
+                ExposedDropdownMenu(
+                    expanded = regionExpanded,
+                    onDismissRequest = { regionExpanded = false }
+                ) {
+                    ProviderGuides.AWS_REGIONS.forEach { regionOption ->
+                        DropdownMenuItem(
+                            text = { Text(regionOption) },
+                            onClick = {
+                                controller.updateCredentials(region = regionOption)
+                                regionExpanded = false
+                            }
+                        )
+                    }
+                }
+            }
+            if (state.useCustomEndpointOverride) {
+                OutlinedTextField(
+                    value = state.endpointUrl,
+                    onValueChange = { controller.updateCredentials(endpointUrl = it) },
+                    label = { Text("Custom S3 Endpoint URL") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+            }
+            OutlinedTextField(
+                value = state.bucketName,
+                onValueChange = { controller.updateCredentials(bucketName = it) },
+                label = { Text("Bucket Name") },
+                supportingText = { Text("Globally unique lowercase name") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = state.accessKeyId,
+                onValueChange = { controller.updateCredentials(accessKeyId = it) },
+                label = { Text("Access Key ID") },
+                supportingText = { Text("Usually starts with AKIA...") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = state.secretAccessKey,
+                onValueChange = { controller.updateCredentials(secretAccessKey = it) },
+                label = { Text("Secret Access Key") },
+                supportingText = { Text("Shown only once (or downloadable as CSV)") },
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+        }
+
+        ProviderPreset.CUSTOM_S3 -> {
+            OutlinedTextField(
+                value = state.endpointUrl,
+                onValueChange = { controller.updateCredentials(endpointUrl = it) },
+                label = { Text("S3 Endpoint URL") },
+                supportingText = { Text("e.g., http://127.0.0.1:9000 or https://s3.example.com") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = state.bucketName,
+                onValueChange = { controller.updateCredentials(bucketName = it) },
+                label = { Text("Bucket Name") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = state.region,
+                onValueChange = { controller.updateCredentials(region = it) },
+                label = { Text("Region") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = state.accessKeyId,
+                onValueChange = { controller.updateCredentials(accessKeyId = it) },
+                label = { Text("Access Key ID") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = state.secretAccessKey,
+                onValueChange = { controller.updateCredentials(secretAccessKey = it) },
+                label = { Text("Secret Access Key") },
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+        }
+    }
+
+    if (state.selectedPreset == ProviderPreset.CUSTOM_S3) {
+        AddressingStyleChips(state, controller)
+    } else {
+        TextButton(onClick = { showAdvanced = !showAdvanced }) {
+            Text(if (showAdvanced) "Hide Advanced" else "Advanced")
+        }
+        if (showAdvanced) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Addressing Style", style = MaterialTheme.typography.labelLarge)
+                    AddressingStyleChips(state, controller)
+                    if (state.selectedPreset == ProviderPreset.CLOUDFLARE_R2 ||
+                        state.selectedPreset == ProviderPreset.AWS_S3
+                    ) {
+                        ToggleRow(
+                            label = "Paste full endpoint URL override",
+                            checked = state.useCustomEndpointOverride,
+                            onCheckedChange = { controller.toggleCustomEndpointOverride(it) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    Button(onClick = onTestConnection, enabled = !state.isLoading, modifier = Modifier.fillMaxWidth()) {
+        if (state.isLoading) CircularProgressIndicator(modifier = Modifier.height(18.dp))
+        else Text("Test Connection")
+    }
+    TextButton(onClick = { controller.goBack() }) { Text("Back") }
+}
+
+@Composable
+private fun AddressingStyleChips(
+    state: OnboardingUiState,
+    controller: OnboardingController
+) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(
             selected = state.addressingStyle == AddressingStyle.PATH_STYLE,
@@ -232,26 +571,6 @@ private fun CredentialsStep(
             label = { Text("Virtual-hosted") }
         )
     }
-    OutlinedTextField(
-        value = state.accessKeyId,
-        onValueChange = { controller.updateCredentials(accessKeyId = it) },
-        label = { Text("Access Key ID") },
-        modifier = Modifier.fillMaxWidth(),
-        singleLine = true
-    )
-    OutlinedTextField(
-        value = state.secretAccessKey,
-        onValueChange = { controller.updateCredentials(secretAccessKey = it) },
-        label = { Text("Secret Access Key") },
-        visualTransformation = PasswordVisualTransformation(),
-        modifier = Modifier.fillMaxWidth(),
-        singleLine = true
-    )
-    Button(onClick = onTestConnection, enabled = !state.isLoading, modifier = Modifier.fillMaxWidth()) {
-        if (state.isLoading) CircularProgressIndicator(modifier = Modifier.height(18.dp))
-        else Text("Test Connection")
-    }
-    TextButton(onClick = { controller.goBack() }) { Text("Back") }
 }
 
 @Composable
@@ -316,6 +635,7 @@ private fun RecoveryWordsDisplayStep(
     words: List<String>,
     onContinue: () -> Unit
 ) {
+    @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     Text("24-Word Recovery Key", style = MaterialTheme.typography.headlineMedium)
     Card(modifier = Modifier.fillMaxWidth()) {

@@ -214,6 +214,115 @@ class OnboardingControllerTest {
         )
         controller.probeConnection()
         assertEquals(OnboardingStep.CREDENTIALS_PROBE, controller.state.value.step)
-        assertTrue(controller.state.value.errorMessage!!.contains("date & time", ignoreCase = true))
+        assertTrue(controller.state.value.errorMessage!!.contains("clock", ignoreCase = true))
+        assertTrue(controller.state.value.errorActionHint!!.contains("date & time", ignoreCase = true))
+        assertEquals("Code: RequestTimeTooSkewed · Region: us-west-004", controller.state.value.errorDiagnosticDetail)
+    }
+
+    @Test
+    fun backblazeB2AutoDerivesRegionAndNormalizesSchemelessEndpoint() = runTest {
+        var capturedConfig: BucketConfig? = null
+        val gateway = object : OnboardingGateway by FakeGateway(
+            probeResult = CipherSiloResult.Success(ConnectionProbeResult(true, existingVaultDetected = false))
+        ) {
+            override suspend fun probeBucket(config: BucketConfig): CipherSiloResult<ConnectionProbeResult> {
+                capturedConfig = config
+                return CipherSiloResult.Success(ConnectionProbeResult(true, existingVaultDetected = false))
+            }
+        }
+        val controller = OnboardingController(gateway)
+        controller.selectProvider(ProviderPreset.BACKBLAZE_B2)
+        controller.proceedToCredentials()
+        controller.updateCredentials(
+            endpointUrl = "s3.eu-central-003.backblazeb2.com/",
+            bucketName = "my-b2-bucket",
+            accessKeyId = "003abc",
+            secretAccessKey = "K003secret"
+        )
+        assertEquals("eu-central-003", controller.state.value.region)
+        controller.probeConnection()
+        assertEquals("https://s3.eu-central-003.backblazeb2.com", capturedConfig!!.endpointUrl)
+        assertEquals("eu-central-003", capturedConfig!!.region)
+    }
+
+    @Test
+    fun cloudflareR2DerivesEndpointFromAccountIdOrFullUrlAndLocksRegionAuto() = runTest {
+        var capturedConfig: BucketConfig? = null
+        val gateway = object : OnboardingGateway by FakeGateway(
+            probeResult = CipherSiloResult.Success(ConnectionProbeResult(true, existingVaultDetected = false))
+        ) {
+            override suspend fun probeBucket(config: BucketConfig): CipherSiloResult<ConnectionProbeResult> {
+                capturedConfig = config
+                return CipherSiloResult.Success(ConnectionProbeResult(true, existingVaultDetected = false))
+            }
+        }
+        val controller = OnboardingController(gateway)
+        controller.selectProvider(ProviderPreset.CLOUDFLARE_R2)
+        controller.proceedToCredentials()
+        controller.updateR2AccountId("https://abcdef123456.r2.cloudflarestorage.com/")
+        assertEquals("abcdef123456", controller.state.value.r2AccountId)
+        assertEquals("auto", controller.state.value.region)
+        assertEquals("https://abcdef123456.r2.cloudflarestorage.com", controller.state.value.endpointUrl)
+
+        controller.updateCredentials(
+            bucketName = "r2-vault",
+            accessKeyId = "ak-r2",
+            secretAccessKey = "sk-r2"
+        )
+        controller.probeConnection()
+        assertEquals("https://abcdef123456.r2.cloudflarestorage.com", capturedConfig!!.endpointUrl)
+        assertEquals("auto", capturedConfig!!.region)
+    }
+
+    @Test
+    fun awsS3AutoDerivesEndpointWhenRegionChanges() {
+        val gateway = FakeGateway(
+            probeResult = CipherSiloResult.Success(ConnectionProbeResult(true, existingVaultDetected = false))
+        )
+        val controller = OnboardingController(gateway)
+        controller.selectProvider(ProviderPreset.AWS_S3)
+        controller.proceedToCredentials()
+        assertEquals("https://s3.us-east-1.amazonaws.com", controller.state.value.endpointUrl)
+        controller.updateCredentials(region = "eu-west-1")
+        assertEquals("https://s3.eu-west-1.amazonaws.com", controller.state.value.endpointUrl)
+    }
+
+    @Test
+    fun allSevenS3ErrorCodesMapToFriendlyMessageActionHintAndDiagnostics() = runTest {
+        val cases = listOf(
+            CipherSiloError.AuthError.InvalidCredentials("bad sig", "SignatureDoesNotMatch") to
+                Triple("Secret key or region doesn't match.", "applicationKey", "Code: SignatureDoesNotMatch · Region: eu-central-003"),
+            CipherSiloError.AuthError.RegionMismatch("mismatch", "AuthorizationHeaderMalformed") to
+                Triple("Region mismatch detected.", "don't match", "Code: AuthorizationHeaderMalformed · Region: eu-central-003"),
+            CipherSiloError.AuthError.InvalidCredentials("bad key", "InvalidAccessKeyId") to
+                Triple("Key ID not recognized.", "keyID", "Code: InvalidAccessKeyId · Region: eu-central-003"),
+            CipherSiloError.AuthError.AccessDenied("denied", "AccessDenied") to
+                Triple("This key doesn't have permission for this bucket.", "Read & Write", "Code: AccessDenied · Region: eu-central-003"),
+            CipherSiloError.StorageError.BucketNotFound("missing", "NoSuchBucket") to
+                Triple("Bucket not found.", "spelling", "Code: NoSuchBucket · Region: eu-central-003"),
+            CipherSiloError.AuthError.ClockSkew() to
+                Triple("Phone clock is out of sync.", "Automatic date & time", "Code: RequestTimeTooSkewed · Region: eu-central-003"),
+            CipherSiloError.NetworkError.Offline("unreachable", "UnknownHostException") to
+                Triple("Could not reach the endpoint URL.", "endpoint URL format", "Code: UnknownHostException · Region: eu-central-003")
+        )
+
+        for ((error, expected) in cases) {
+            val controller = OnboardingController(FakeGateway(probeResult = CipherSiloResult.Failure(error)))
+            controller.selectProvider(ProviderPreset.BACKBLAZE_B2)
+            controller.proceedToCredentials()
+            controller.updateCredentials(
+                endpointUrl = "https://s3.eu-central-003.backblazeb2.com",
+                bucketName = "my-b2",
+                accessKeyId = "003abc",
+                secretAccessKey = "K003secret"
+            )
+            controller.probeConnection()
+            assertEquals(expected.first, controller.state.value.errorMessage)
+            assertTrue(
+                "Expected hint '${controller.state.value.errorActionHint}' to contain '${expected.second}'",
+                controller.state.value.errorActionHint!!.contains(expected.second, ignoreCase = true)
+            )
+            assertEquals(expected.third, controller.state.value.errorDiagnosticDetail)
+        }
     }
 }
