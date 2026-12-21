@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CipherSilo — Zero-Server Encrypted Android Backup</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header>
+    <nav>
+      <a class="brand" href="/">CipherSilo</a>
+      <a href="/setup/">Setup</a>
+      <a href="/crypto/">Crypto Spec</a>
+      <a href="/privacy/">Privacy</a>
+      <a href="https://github.com/caleb-ms/ciphersilo">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>Your phone backups. Your keys. Your bucket.</h1>
+    <p class="subtitle">
+      CipherSilo is an open-source, zero-server Android backup app that encrypts files on your
+      device and uploads opaque blobs straight to your own S3-compatible bucket.
+    </p>
+
+    <div class="grid">
+      <section class="card">
+        <h2>Zero Developer Servers</h2>
+        <p>No accounts, no relays, no telemetry. Bytes travel strictly between your phone and your storage bucket.</p>
+      </section>
+      <section class="card">
+        <h2>Zero-Knowledge Encryption</h2>
+        <p><code>4 MiB</code> XChaCha20-Poly1305 chunks, Argon2id key derivation, BLAKE3 hashing, and a 24-word BIP39 recovery key.</p>
+      </section>
+      <section class="card">
+        <h2>Bring Your Own Bucket</h2>
+        <p>Works with Cloudflare R2, AWS S3, Backblaze B2, and self-hosted Custom S3 / MinIO endpoints.</p>
+      </section>
+    </div>
+
+    <section class="card">
+      <h2>Architecture &amp; Links</h2>
+      <ul>
+        <li><a href="/setup/">Provider setup guides</a> (R2, AWS S3, Backblaze B2, MinIO)</li>
+        <li><a href="/crypto/">Cryptographic specification &amp; threat model</a></li>
+        <li><a href="/privacy/">Privacy Policy</a> (Google Play compliance URL)</li>
+        <li><a href="https://github.com/caleb-ms/ciphersilo">Source code &amp; FOSS releases (MIT License)</a></li>
+      </ul>
+    </section>
+  </main>
+
+  <footer>
+    <p>CipherSilo &bull; Open Source (MIT) &bull; ciphersilo.calebms.com</p>
+  </footer>
+</body>
+</html>
