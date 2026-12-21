@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cryptography &amp; Threat Model — CipherSilo</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header>
+    <nav>
+      <a class="brand" href="/">CipherSilo</a>
+      <a href="/setup/">Setup</a>
+      <a href="/crypto/">Crypto Spec</a>
+      <a href="/privacy/">Privacy</a>
+      <a href="https://github.com/caleb-ms/ciphersilo">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>Cryptography Overview</h1>
+    <p class="subtitle">
+      Summary of the frozen v1 wire format (<code>xchacha20poly1305-argon2id-blake3-v1</code>).
+      Full specification: <a href="https://github.com/caleb-ms/ciphersilo/blob/main/docs/CRYPTO.md">docs/CRYPTO.md</a>.
+    </p>
+
+    <section class="card">
+      <h2>Envelope Encryption</h2>
+      <ul>
+        <li>Random 256-bit <strong>Master Key (MK)</strong> created locally at vault setup.</li>
+        <li>Wrapped once with an <strong>Argon2id</strong> passphrase KEK (<code>64 MiB</code>, <code>opsLimit=3</code>).</li>
+        <li>Wrapped independently with a <strong>24-word BIP39</strong> recovery key KEK via HKDF-SHA256.</li>
+        <li>Every file gets a fresh random 256-bit <strong>DEK</strong> stored encrypted inside manifest records.</li>
+      </ul>
+    </section>
+
+    <section class="card">
+      <h2>Streaming 4 MiB Chunks</h2>
+      <ul>
+        <li>32-byte <code>CSL1</code> header + <code>4 MiB</code> XChaCha20-Poly1305 chunks (16-byte tag each).</li>
+        <li>Associated Data binds header bytes, chunk index, and end-of-file flag to prevent tampering, reordering, and truncation.</li>
+        <li>Opaque object keys: <code>blobs/&lt;shard&gt;/&lt;blobId&gt;.enc</code> — zero plaintext filenames or folders in S3 keys.</li>
+      </ul>
+    </section>
+  </main>
+
+  <footer>
+    <p>CipherSilo &bull; Cryptographic Spec &bull; ciphersilo.calebms.com/crypto</p>
+  </footer>
+</body>
+</html>

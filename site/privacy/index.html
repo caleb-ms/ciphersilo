@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Privacy Policy — CipherSilo</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header>
+    <nav>
+      <a class="brand" href="/">CipherSilo</a>
+      <a href="/setup/">Setup</a>
+      <a href="/crypto/">Crypto Spec</a>
+      <a href="/privacy/">Privacy</a>
+      <a href="https://github.com/caleb-ms/ciphersilo">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>Privacy Policy</h1>
+    <p class="subtitle">Last updated: December 21, 2026</p>
+
+    <section class="card">
+      <h2>1. Zero Developer Data Collection</h2>
+      <p>
+        CipherSilo operates with <strong>zero developer-owned backend servers</strong>. The app does not
+        collect, transmit, store, or sell personal data, analytics, telemetry, advertising identifiers,
+        or crash reports to the developer or any third-party analytics service.
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>2. User-Selected Storage Endpoints</h2>
+      <p>
+        Network requests go exclusively to the S3-compatible bucket endpoint that you configure
+        (such as Cloudflare R2, AWS S3, Backblaze B2, or a self-hosted S3/MinIO server). File contents,
+        filenames, and folder names are encrypted locally on your device before upload.
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>3. Local Storage &amp; Android Auto Backup</h2>
+      <p>
+        API credentials and cached keys are protected locally by the Android Keystore. Android cloud
+        backup is explicitly disabled (<code>android:allowBackup="false"</code>) so credentials and
+        vault keys are never copied to Google Drive backups.
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>4. Contact &amp; Source Code</h2>
+      <p>
+        CipherSilo is open-source software licensed under the MIT License. Inspect the code or report
+        privacy questions at <a href="https://github.com/caleb-ms/ciphersilo">github.com/caleb-ms/ciphersilo</a>.
+      </p>
+    </section>
+  </main>
+
+  <footer>
+    <p>CipherSilo &bull; Privacy Policy &bull; ciphersilo.calebms.com/privacy</p>
+  </footer>
+</body>
+</html>

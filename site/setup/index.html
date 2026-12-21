@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Provider Setup Guides — CipherSilo</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header>
+    <nav>
+      <a class="brand" href="/">CipherSilo</a>
+      <a href="/setup/">Setup</a>
+      <a href="/crypto/">Crypto Spec</a>
+      <a href="/privacy/">Privacy</a>
+      <a href="https://github.com/caleb-ms/ciphersilo">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>Bucket Setup Guides</h1>
+    <p class="subtitle">Always create a <strong>private</strong> bucket with <strong>bucket-scoped</strong> API keys.</p>
+
+    <section class="card">
+      <h2>Cloudflare R2</h2>
+      <ol>
+        <li>Create a private R2 bucket in the Cloudflare dashboard.</li>
+        <li>Create an R2 API token scoped to <em>Object Read &amp; Write</em> on that single bucket.</li>
+        <li>Use endpoint <code>https://&lt;accountId&gt;.r2.cloudflarestorage.com</code>, region <code>auto</code>, path-style addressing.</li>
+      </ol>
+    </section>
+
+    <section class="card">
+      <h2>AWS S3</h2>
+      <ol>
+        <li>Create a private S3 bucket with Block Public Access enabled.</li>
+        <li>Attach a least-privilege IAM policy scoped only to your bucket ARN and <code>/*</code> objects.</li>
+        <li>Select the bucket region and virtual-hosted addressing.</li>
+      </ol>
+    </section>
+
+    <section class="card">
+      <h2>Backblaze B2</h2>
+      <ol>
+        <li>Create a private B2 bucket and note its S3 endpoint (<code>https://s3.&lt;region&gt;.backblazeb2.com</code>).</li>
+        <li>Create an Application Key restricted to that bucket.</li>
+        <li>CipherSilo's lock-free journal sync uses zero conditional writes for full B2 compatibility.</li>
+      </ol>
+    </section>
+
+    <section class="card">
+      <h2>Custom S3 / MinIO</h2>
+      <ol>
+        <li>Enter your HTTPS (or local <code>http://127.0.0.1:9000</code> test) endpoint URL.</li>
+        <li>Set region (default <code>us-east-1</code>) and toggle Path-style or Virtual-hosted addressing as needed.</li>
+      </ol>
+    </section>
+  </main>
+
+  <footer>
+    <p>CipherSilo &bull; Provider Setup &bull; ciphersilo.calebms.com/setup</p>
+  </footer>
+</body>
+</html>
