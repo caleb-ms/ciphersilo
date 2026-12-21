@@ -1,0 +1,84 @@
+package com.calebms.ciphersilo.feature.rules
+
+import com.calebms.ciphersilo.core.model.CipherSiloResult
+import com.calebms.ciphersilo.core.model.DeviceProfile
+import com.calebms.ciphersilo.core.model.SyncPreferences
+import com.calebms.ciphersilo.core.model.UsageSummary
+import com.calebms.ciphersilo.core.model.UsageTimeframe
+import com.calebms.ciphersilo.core.model.VaultRepository
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+
+interface SettingsGateway {
+    fun bucketSummary(): String
+    suspend fun changePassphrase(newPassphrase: CharArray): CipherSiloResult<Unit>
+    suspend fun lockVaultNow()
+    fun exportRedactedUsageReport(summary: UsageSummary): String
+}
+
+class SettingsController(
+    private val repository: VaultRepository,
+    private val prefsGateway: SyncPreferencesGateway,
+    private val settingsGateway: SettingsGateway
+) {
+    val connectedDevices: Flow<List<DeviceProfile>> = repository.observeConnectedDevices()
+    val preferences: Flow<SyncPreferences> = prefsGateway.observePreferences()
+    val allTimeUsage: Flow<UsageSummary> = repository.observeUsageSummary(UsageTimeframe.ALL_TIME)
+    val bucketSummary: String get() = settingsGateway.bucketSummary()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _exportedReport = MutableStateFlow<String?>(null)
+    val exportedReport: StateFlow<String?> = _exportedReport.asStateFlow()
+
+    suspend fun changePassphrase(newPassphrase: String, confirmPassphrase: String) {
+        if (newPassphrase.length < 8) {
+            _statusMessage.value = "New passphrase must be at least 8 characters."
+            return
+        }
+        if (newPassphrase != confirmPassphrase) {
+            _statusMessage.value = "Passphrases do not match."
+            return
+        }
+        val chars = newPassphrase.toCharArray()
+        val result = try {
+            settingsGateway.changePassphrase(chars)
+        } finally {
+            chars.fill('\u0000')
+        }
+        _statusMessage.value = when (result) {
+            is CipherSiloResult.Success -> "Passphrase rotated in vault.json (zero blobs re-encrypted)."
+            is CipherSiloResult.Failure -> result.error.message
+        }
+    }
+
+    suspend fun toggleBiometricLock(enabled: Boolean) {
+        val current = prefsGateway.observePreferences().first()
+        prefsGateway.updatePreferences(current.copy(biometricLockEnabled = enabled))
+    }
+
+    suspend fun lockNow() {
+        settingsGateway.lockVaultNow()
+        _statusMessage.value = "Vault locked."
+    }
+
+    suspend fun rebuildLocalIndex() {
+        _statusMessage.value = when (val res = repository.rebuildLocalIndexFromBucket()) {
+            is CipherSiloResult.Success -> "Local index rebuilt from bucket."
+            is CipherSiloResult.Failure -> res.error.message
+        }
+    }
+
+    suspend fun generateRedactedUsageReport() {
+        val summary = repository.observeUsageSummary(UsageTimeframe.ALL_TIME).first()
+        _exportedReport.value = settingsGateway.exportRedactedUsageReport(summary)
+    }
+
+    fun dismissStatus() {
+        _statusMessage.value = null
+    }
+}
