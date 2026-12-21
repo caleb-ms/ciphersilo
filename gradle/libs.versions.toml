@@ -17,6 +17,9 @@ credentials = "1.5.0"
 okhttp = "4.12.0"
 coroutines = "1.9.0"
 serializationJson = "1.8.1"
+lazysodium = "5.2.0"
+jna = "5.17.0"
+commonsCodec = "1.21.0"
 junit = "4.13.2"
 
 [libraries]
@@ -40,6 +43,10 @@ kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-c
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serializationJson" }
+
+lazysodium-android = { module = "com.goterl:lazysodium-android", version.ref = "lazysodium" }
+jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
+commons-codec = { module = "commons-codec:commons-codec", version.ref = "commonsCodec" }
 
 junit = { module = "junit:junit", version.ref = "junit" }
 
