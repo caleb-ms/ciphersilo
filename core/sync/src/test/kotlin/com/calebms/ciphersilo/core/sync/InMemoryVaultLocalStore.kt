@@ -36,6 +36,12 @@ class InMemoryVaultLocalStore : VaultLocalStore {
                 .sortedWith(compareByDescending<VaultFolder> { it.isMainRoot }.thenBy { it.name })
         }
 
+    override fun observeAllActiveFolders(): Flow<List<VaultFolder>> =
+        folders.map { map ->
+            map.values.filter { !it.isDeleted }
+                .sortedWith(compareByDescending<VaultFolder> { it.isMainRoot }.thenBy { it.name })
+        }
+
     override suspend fun getFolderById(folderId: String): VaultFolder? = folders.value[folderId]
 
     override suspend fun getMainRootFolder(): VaultFolder? =
@@ -150,6 +156,8 @@ class InMemoryVaultLocalStore : VaultLocalStore {
     override suspend fun upsertDeviceProfile(profile: DeviceProfile) {
         devices.value = devices.value + (profile.deviceId to profile)
     }
+
+    override suspend fun <T> runInTransaction(block: suspend () -> T): T = block()
 
     override suspend fun clearIndexForRebuild() {
         files.value = emptyMap()

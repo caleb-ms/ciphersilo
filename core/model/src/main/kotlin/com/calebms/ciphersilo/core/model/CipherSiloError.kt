@@ -78,8 +78,11 @@ sealed class CipherSiloError(
         ) : CryptoError(message, cause)
     }
 
-    sealed class VaultError(message: String, cause: Throwable? = null) :
-        CipherSiloError(message, cause) {
+    sealed class VaultError(
+        message: String,
+        cause: Throwable? = null,
+        diagnosticCode: String? = null
+    ) : CipherSiloError(message, cause, diagnosticCode) {
         data object AlreadyExists : VaultError("An existing vault was detected in this bucket")
         data object NotFound : VaultError("No vault.json found in this bucket")
         data class UnsupportedVersion(val foundVersion: Int) :
@@ -88,6 +91,14 @@ sealed class CipherSiloError(
         data class FolderNotFound(val folderId: String) : VaultError("Folder not found")
         data class FileNotFound(val fileId: String) : VaultError("File not found")
         data object CannotDeleteMainRoot : VaultError("The Main root folder cannot be deleted")
+        data object CannotMoveMainRoot : VaultError(
+            "The Main root folder cannot be moved.",
+            diagnosticCode = "VAULT_CANNOT_MOVE_MAIN_ROOT"
+        )
+        data object InvalidFolderMoveCycle : VaultError(
+            "Cannot move a folder into itself or one of its subfolders.",
+            diagnosticCode = "VAULT_INVALID_FOLDER_CYCLE"
+        )
     }
 
     sealed class StorageError(message: String, cause: Throwable? = null) :

@@ -25,6 +25,9 @@ interface FolderDao {
     @Query("SELECT * FROM folders WHERE isDeleted = 0 AND parentId IS :parentId ORDER BY isMainRoot DESC, name ASC")
     fun observeActiveChildren(parentId: String?): Flow<List<FolderEntity>>
 
+    @Query("SELECT * FROM folders WHERE isDeleted = 0 ORDER BY isMainRoot DESC, name ASC")
+    fun observeAllActive(): Flow<List<FolderEntity>>
+
     @Query("SELECT * FROM folders WHERE folderId = :folderId LIMIT 1")
     suspend fun getById(folderId: String): FolderEntity?
 

@@ -2,6 +2,7 @@ package com.calebms.ciphersilo
 
 import android.content.Context
 import android.os.Build
+import android.os.StatFs
 import androidx.work.WorkManager
 import com.calebms.ciphersilo.core.crypto.CipherSiloCryptoEngine
 import com.calebms.ciphersilo.core.database.AndroidKeystoreAesGcmCipher
@@ -14,6 +15,7 @@ import com.calebms.ciphersilo.core.model.CipherSiloError
 import com.calebms.ciphersilo.core.model.CipherSiloResult
 import com.calebms.ciphersilo.core.model.ConnectionProbeResult
 import com.calebms.ciphersilo.core.model.MasterKey
+import com.calebms.ciphersilo.core.model.MediaPreviewSource
 import com.calebms.ciphersilo.core.model.PassphraseStrength
 import com.calebms.ciphersilo.core.model.StorageProvider
 import com.calebms.ciphersilo.core.model.SyncPreferences
@@ -25,6 +27,7 @@ import com.calebms.ciphersilo.core.sync.BackupPipelineEngine
 import com.calebms.ciphersilo.core.sync.BackupWorkScheduler
 import com.calebms.ciphersilo.core.sync.BackupWorkerRegistry
 import com.calebms.ciphersilo.core.sync.DefaultVaultRepository
+import com.calebms.ciphersilo.core.sync.PreviewMediaCacheManager
 import com.calebms.ciphersilo.core.sync.VaultBootstrapper
 import com.calebms.ciphersilo.feature.onboarding.OnboardingGateway
 import com.calebms.ciphersilo.feature.rules.SettingsGateway
@@ -50,6 +53,7 @@ sealed interface SessionState {
     data class Unlocked(
         val bucketConfig: BucketConfig,
         val repository: DefaultVaultRepository,
+        val previewSource: MediaPreviewSource,
         val prefsGateway: SyncPreferencesGateway,
         val settingsGateway: SettingsGateway
     ) : SessionState
@@ -77,6 +81,11 @@ class AppContainer(context: Context) {
     private val crypto = CipherSiloCryptoEngine.android()
     private val mediaScanner = AndroidMediaStoreScanner(appContext)
     private val workScheduler = BackupWorkScheduler(WorkManager.getInstance(appContext))
+    val previewDir: File = File(appContext.cacheDir, PreviewMediaCacheManager.PREVIEW_DIR_NAME)
+
+    fun clearAllMediaPreviews() {
+        PreviewMediaCacheManager.clearDirectoryContents(previewDir)
+    }
 
     private val prefsFlow = MutableStateFlow(secretStore.loadSyncPreferences())
 
@@ -253,6 +262,7 @@ class AppContainer(context: Context) {
         if (!prefsFlow.value.biometricLockEnabled) return
         BackupWorkerRegistry.runner = null
         workScheduler.cancelImmediateSync()
+        clearAllMediaPreviews()
         activeMasterKey?.let { secretStore.saveCachedMasterKey(it) }
         activeMasterKey?.close()
         activeMasterKey = null
@@ -307,6 +317,21 @@ class AppContainer(context: Context) {
             masterKeyProvider = { activeMasterKey },
             onPauseSyncRequested = { workScheduler.cancelImmediateSync() }
         )
+        val previewSource = PreviewMediaCacheManager(
+            previewDir = previewDir,
+            availableBytesProvider = {
+                previewDir.mkdirs()
+                StatFs(previewDir.absolutePath).availableBytes
+            },
+            decryptToStream = { fileId, output, onProgress, isCancelled ->
+                repository.downloadAndDecryptFile(
+                    fileId = fileId,
+                    destination = output,
+                    onBytesDecrypted = onProgress,
+                    isCancelled = isCancelled
+                )
+            }
+        )
         BackupWorkerRegistry.runner = {
             val mk = activeMasterKey
             if (mk == null) {
@@ -336,6 +361,7 @@ class AppContainer(context: Context) {
             override suspend fun lockVaultNow() {
                 BackupWorkerRegistry.runner = null
                 workScheduler.cancelImmediateSync()
+                clearAllMediaPreviews()
                 val bioEnabled = prefsFlow.value.biometricLockEnabled
                 if (bioEnabled) {
                     activeMasterKey?.let { secretStore.saveCachedMasterKey(it) }
@@ -359,6 +385,7 @@ class AppContainer(context: Context) {
         return SessionState.Unlocked(
             bucketConfig = config,
             repository = repository,
+            previewSource = previewSource,
             prefsGateway = prefsGateway,
             settingsGateway = settingsGateway
         )
@@ -400,9 +427,19 @@ class AppContainer(context: Context) {
     private val _themeMode = MutableStateFlow(loadThemeMode())
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
+    private val _blockViewerScreenshots = MutableStateFlow(
+        uiPrefs.getBoolean(KEY_BLOCK_VIEWER_SCREENSHOTS, false)
+    )
+    val blockViewerScreenshots: StateFlow<Boolean> = _blockViewerScreenshots.asStateFlow()
+
     fun setThemeMode(mode: ThemeMode) {
         uiPrefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
         _themeMode.value = mode
+    }
+
+    fun setBlockViewerScreenshots(enabled: Boolean) {
+        uiPrefs.edit().putBoolean(KEY_BLOCK_VIEWER_SCREENSHOTS, enabled).apply()
+        _blockViewerScreenshots.value = enabled
     }
 
     private fun loadThemeMode(): ThemeMode {
@@ -415,5 +452,6 @@ class AppContainer(context: Context) {
 
     companion object {
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_BLOCK_VIEWER_SCREENSHOTS = "block_viewer_screenshots"
     }
 }

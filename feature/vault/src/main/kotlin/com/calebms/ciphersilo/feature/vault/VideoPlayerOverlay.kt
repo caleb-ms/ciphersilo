@@ -1,0 +1,431 @@
+package com.calebms.ciphersilo.feature.vault
+
+import android.net.Uri
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import com.calebms.ciphersilo.core.model.CipherSiloResult
+import com.calebms.ciphersilo.core.model.LocalPresenceState
+import com.calebms.ciphersilo.core.model.MediaPreviewSource
+import com.calebms.ciphersilo.core.model.PreviewLoadState
+import com.calebms.ciphersilo.core.model.VaultFile
+import com.calebms.ciphersilo.core.model.VaultFolder
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+private val VideoBackdrop = Color(0xFF050908)
+private const val METERED_VIDEO_CONFIRM_BYTES = 15L * 1024L * 1024L
+
+@OptIn(UnstableApi::class)
+@Composable
+fun VideoPlayerOverlay(
+    file: VaultFile,
+    allFolders: List<VaultFolder>,
+    previewSource: MediaPreviewSource,
+    flagSecureEnabled: Boolean,
+    restoreLightSystemBars: Boolean,
+    onClose: () -> Unit,
+    onDownloadFile: (VaultFile) -> Unit,
+    onMoveFileToFolder: (fileId: String, targetFolder: VaultFolder) -> Unit,
+    onCreateFolder: suspend (parentId: String, name: String) -> CipherSiloResult<VaultFolder>
+) {
+    BackHandler(onBack = onClose)
+    MediaViewerWindowEffects(
+        flagSecureEnabled = flagSecureEnabled,
+        restoreLightSystemBars = restoreLightSystemBars
+    )
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val hasLocalCopy = file.localPresenceState == LocalPresenceState.LOCAL_AND_BACKED_UP &&
+        !file.localUri.isNullOrBlank()
+
+    var playableUri by remember(file.fileId, file.localUri) {
+        mutableStateOf(
+            when {
+                hasLocalCopy -> file.localUri
+                else -> previewSource.getCachedPreviewUri(file.fileId)
+            }
+        )
+    }
+    var previewState by remember(file.fileId) { mutableStateOf<PreviewLoadState>(PreviewLoadState.Idle) }
+    var previewJob by remember(file.fileId) { mutableStateOf<Job?>(null) }
+    var showMeteredConfirm by remember(file.fileId) { mutableStateOf(false) }
+    var playbackError by remember(file.fileId, playableUri) { mutableStateOf<String?>(null) }
+
+    var showInfoSheet by remember { mutableStateOf(false) }
+    var showMoveSheet by remember { mutableStateOf(false) }
+
+    val startDownloadAndPlay: () -> Unit = {
+        playbackError = null
+        previewJob?.cancel()
+        previewJob = scope.launch {
+            previewSource.loadPreview(file).collect { state ->
+                previewState = state
+                if (state is PreviewLoadState.Ready) {
+                    playableUri = state.localFileUri
+                }
+            }
+        }
+    }
+
+    DisposableEffect(file.fileId) {
+        onDispose {
+            previewJob?.cancel()
+            previewSource.clearPreview(file.fileId)
+        }
+    }
+
+    if (showMeteredConfirm) {
+        AlertDialog(
+            onDismissRequest = { showMeteredConfirm = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Download preview on metered network?") },
+            text = {
+                Text(
+                    "\"${file.displayName}\" is ${formatPlainBytes(file.plainSizeBytes)}. " +
+                        "Decrypting it into temporary playback cache will use mobile/metered data."
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showMeteredConfirm = false
+                    startDownloadAndPlay()
+                }) { Text("Download & Play") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMeteredConfirm = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showInfoSheet) {
+        FileMetadataInfoSheet(
+            file = file,
+            allFolders = allFolders,
+            onDismiss = { showInfoSheet = false }
+        )
+    }
+
+    if (showMoveSheet) {
+        MoveDestinationSheet(
+            target = MoveTarget.Files(listOf(file.fileId), file.folderId),
+            allFolders = allFolders,
+            onDismiss = { showMoveSheet = false },
+            onSelectDestination = { destination ->
+                showMoveSheet = false
+                onMoveFileToFolder(file.fileId, destination)
+            },
+            onCreateFolder = onCreateFolder
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(VideoBackdrop)
+    ) {
+        val activeUri = playableUri
+        if (activeUri != null && playbackError == null) {
+            ExoPlayerSurface(
+                mediaUri = activeUri,
+                onPlaybackError = { message ->
+                    playbackError = message
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            // Pre-play cloud-only card OR codec/playback error card
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(28.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color(0xFF101916),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (playbackError != null) Icons.Rounded.ErrorOutline else Icons.Rounded.PlayCircle,
+                            contentDescription = null,
+                            tint = if (playbackError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(48.dp)
+                        )
+                        Text(
+                            text = file.displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White,
+                            maxLines = 2,
+                            overflow = TextOverflow.MiddleEllipsis,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = playbackError ?: "Cloud only • ${formatPlainBytes(file.plainSizeBytes)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (playbackError != null) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                Color.White.copy(alpha = 0.72f)
+                            },
+                            textAlign = TextAlign.Center
+                        )
+
+                        if (playbackError != null) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedButton(onClick = { onDownloadFile(file) }) {
+                                    Text("Download", color = Color.White)
+                                }
+                                Button(onClick = {
+                                    if (hasLocalCopy && activeUri == file.localUri) {
+                                        startDownloadAndPlay()
+                                    } else {
+                                        playbackError = null
+                                        playableUri = null
+                                        startDownloadAndPlay()
+                                    }
+                                }) {
+                                    Text(if (hasLocalCopy && activeUri == file.localUri) "Play from cloud" else "Retry")
+                                }
+                            }
+                        } else when (val p = previewState) {
+                            is PreviewLoadState.Loading -> {
+                                Spacer(Modifier.height(4.dp))
+                                if (p.totalBytes > 0L) {
+                                    LinearProgressIndicator(
+                                        progress = { (p.bytesDecrypted.toFloat() / p.totalBytes.toFloat()).coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Text(
+                                        text = "${formatPlainBytes(p.bytesDecrypted)} / ${formatPlainBytes(p.totalBytes)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.75f)
+                                    )
+                                } else {
+                                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                                }
+                                OutlinedButton(onClick = {
+                                    previewJob?.cancel()
+                                    previewJob = null
+                                    previewSource.clearPreview(file.fileId)
+                                    previewState = PreviewLoadState.Idle
+                                }) {
+                                    Text("Cancel", color = Color.White)
+                                }
+                            }
+                            is PreviewLoadState.Error -> {
+                                Text(
+                                    text = p.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    textAlign = TextAlign.Center
+                                )
+                                Button(onClick = startDownloadAndPlay) {
+                                    Text("Retry Download & Play")
+                                }
+                            }
+                            else -> {
+                                Button(onClick = {
+                                    if (file.plainSizeBytes > METERED_VIDEO_CONFIRM_BYTES && isMeteredNetwork(context)) {
+                                        showMeteredConfirm = true
+                                    } else {
+                                        startDownloadAndPlay()
+                                    }
+                                }) {
+                                    Icon(Icons.Rounded.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Download & Play")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Top overlay bar respecting status bar / cutouts
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)
+                    )
+                )
+                .safeDrawingPadding()
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                        tint = Color.White
+                    )
+                }
+                Text(
+                    text = file.displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.MiddleEllipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = { showMoveSheet = true }) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.DriveFileMove,
+                        contentDescription = "Move",
+                        tint = Color.White
+                    )
+                }
+                IconButton(onClick = { showInfoSheet = true }) {
+                    Icon(
+                        Icons.Rounded.Info,
+                        contentDescription = "Info",
+                        tint = Color.White
+                    )
+                }
+                if (!hasLocalCopy) {
+                    IconButton(onClick = { onDownloadFile(file) }) {
+                        Icon(
+                            Icons.Rounded.Download,
+                            contentDescription = "Save to device",
+                            tint = Color.White
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun ExoPlayerSurface(
+    mediaUri: String,
+    onPlaybackError: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val exoPlayer = remember(context) {
+        ExoPlayer.Builder(context).build()
+    }
+
+    LaunchedEffect(exoPlayer, mediaUri) {
+        exoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(mediaUri)))
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = true
+    }
+
+    DisposableEffect(exoPlayer, lifecycleOwner) {
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                onPlaybackError(
+                    "Unable to play this video format on this device. You can download it to open in an external player."
+                )
+            }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                exoPlayer.pause()
+            }
+        }
+        exoPlayer.addListener(listener)
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
+
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                useController = true
+                player = exoPlayer
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+        },
+        update = { view ->
+            if (view.player !== exoPlayer) {
+                view.player = exoPlayer
+            }
+        }
+    )
+}

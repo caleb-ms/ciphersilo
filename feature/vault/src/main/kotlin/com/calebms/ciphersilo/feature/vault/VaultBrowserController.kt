@@ -3,6 +3,7 @@ package com.calebms.ciphersilo.feature.vault
 import com.calebms.ciphersilo.core.model.CipherSiloResult
 import com.calebms.ciphersilo.core.model.FolderDeletionSummary
 import com.calebms.ciphersilo.core.model.LocalPresenceState
+import com.calebms.ciphersilo.core.model.MoveUndoToken
 import com.calebms.ciphersilo.core.model.TransferDirection
 import com.calebms.ciphersilo.core.model.TransferStatus
 import com.calebms.ciphersilo.core.model.TransferTask
@@ -36,17 +37,25 @@ fun VaultFile.presenceLabel(): String = when (localPresenceState) {
     LocalPresenceState.CONFLICT -> "Conflict"
 }
 
+data class MoveUndoEvent(
+    val token: MoveUndoToken,
+    val message: String
+)
+
 data class VaultUiState(
     val breadcrumbs: List<Pair<String, String>> = listOf("main-root" to "Main"),
     val viewMode: VaultViewMode = VaultViewMode.LIST,
+    val activeFilter: VaultMediaFilter = VaultMediaFilter.ALL,
     val selectedFileIds: Set<String> = emptySet(),
     val pendingDeletionWarning: FolderDeletionSummary? = null,
+    val pendingUndoEvent: MoveUndoEvent? = null,
     val isRefreshing: Boolean = false,
     val message: String? = null
 ) {
     val currentFolderId: String get() = breadcrumbs.last().first
     val currentFolderName: String get() = breadcrumbs.last().second
     val canNavigateUp: Boolean get() = breadcrumbs.size > 1
+    val isSelectionMode: Boolean get() = selectedFileIds.isNotEmpty()
 }
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -60,8 +69,17 @@ class VaultBrowserController(
         repository.observeFolders(s.currentFolderId)
     }
 
+    val allFolders: Flow<List<VaultFolder>> = repository.observeAllFolders()
+
     val filesInCurrentFolder: Flow<List<VaultFile>> = _state.flatMapLatest { s ->
         repository.observeFiles(s.currentFolderId)
+    }
+
+    val filteredFilesInCurrentFolder: Flow<List<VaultFile>> = combine(
+        filesInCurrentFolder,
+        _state
+    ) { files, s ->
+        files.filter { s.activeFilter.matches(it) }
     }
 
     val pendingUploadsInCurrentFolder: Flow<List<TransferTask>> = combine(
@@ -132,6 +150,21 @@ class VaultBrowserController(
         }
     }
 
+    fun setFilter(filter: VaultMediaFilter, matchingFileIds: Set<String>? = null) {
+        _state.update { s ->
+            val prunedSelection = if (matchingFileIds != null) {
+                s.selectedFileIds.intersect(matchingFileIds)
+            } else {
+                emptySet()
+            }
+            s.copy(activeFilter = filter, selectedFileIds = prunedSelection)
+        }
+    }
+
+    fun selectAll(fileIds: Collection<String>) {
+        _state.update { it.copy(selectedFileIds = fileIds.toSet()) }
+    }
+
     fun toggleSelectFile(fileId: String) {
         _state.update { s ->
             val updated = if (fileId in s.selectedFileIds) s.selectedFileIds - fileId else s.selectedFileIds + fileId
@@ -147,6 +180,18 @@ class VaultBrowserController(
         val parentId = _state.value.currentFolderId
         when (val res = repository.createFolder(parentId, name)) {
             is CipherSiloResult.Success -> _state.update { it.copy(message = "Created folder \"${res.value.name}\".") }
+            is CipherSiloResult.Failure -> _state.update { it.copy(message = res.error.message) }
+        }
+    }
+
+    suspend fun createFolderInParent(parentId: String, name: String): CipherSiloResult<VaultFolder> =
+        repository.createFolder(parentId, name)
+
+    suspend fun moveFolder(folderId: String, newParentId: String, targetFolderName: String) {
+        when (val res = repository.moveFolder(folderId, newParentId)) {
+            is CipherSiloResult.Success -> _state.update {
+                it.copy(message = "Moved \"${res.value.name}\" to $targetFolderName.")
+            }
             is CipherSiloResult.Failure -> _state.update { it.copy(message = res.error.message) }
         }
     }
@@ -196,8 +241,65 @@ class VaultBrowserController(
     suspend fun moveSelectedFiles(targetFolderId: String) {
         val ids = _state.value.selectedFileIds.toList()
         if (ids.isEmpty()) return
-        when (val res = repository.moveFiles(ids, targetFolderId)) {
-            is CipherSiloResult.Success -> _state.update { it.copy(selectedFileIds = emptySet(), message = "Moved ${ids.size} file(s).") }
+        when (val res = repository.moveFilesWithUndo(ids, targetFolderId)) {
+            is CipherSiloResult.Success -> _state.update {
+                it.copy(selectedFileIds = emptySet(), message = "Moved ${ids.size} file(s).")
+            }
+            is CipherSiloResult.Failure -> _state.update { it.copy(message = res.error.message) }
+        }
+    }
+
+    suspend fun moveFilesWithUndo(
+        fileIds: List<String>,
+        targetFolderId: String,
+        targetFolderName: String
+    ): CipherSiloResult<MoveUndoToken> {
+        if (fileIds.isEmpty()) return CipherSiloResult.Success(MoveUndoToken(emptyMap()))
+        return when (val res = repository.moveFilesWithUndo(fileIds, targetFolderId)) {
+            is CipherSiloResult.Success -> {
+                val movedCount = res.value.previousFolderByFileId.size
+                _state.update { s ->
+                    if (movedCount > 0) {
+                        val noun = if (movedCount == 1) "file" else "files"
+                        s.copy(
+                            selectedFileIds = s.selectedFileIds - fileIds.toSet(),
+                            pendingUndoEvent = MoveUndoEvent(
+                                token = res.value,
+                                message = "Moved $movedCount $noun to $targetFolderName"
+                            )
+                        )
+                    } else {
+                        s.copy(
+                            selectedFileIds = s.selectedFileIds - fileIds.toSet(),
+                            message = "Already in $targetFolderName."
+                        )
+                    }
+                }
+                res
+            }
+            is CipherSiloResult.Failure -> {
+                _state.update { it.copy(message = res.error.message) }
+                res
+            }
+        }
+    }
+
+    suspend fun undoMove(token: MoveUndoToken) {
+        when (val res = repository.undoMoveFiles(token)) {
+            is CipherSiloResult.Success -> _state.update { it.copy(message = "Move undone.") }
+            is CipherSiloResult.Failure -> _state.update { it.copy(message = res.error.message) }
+        }
+    }
+
+    fun dismissUndoEvent() {
+        _state.update { it.copy(pendingUndoEvent = null) }
+    }
+
+    suspend fun deleteFile(fileId: String) {
+        when (val res = repository.deleteFiles(listOf(fileId))) {
+            is CipherSiloResult.Success -> _state.update { s ->
+                s.copy(selectedFileIds = s.selectedFileIds - fileId, message = "Deleted file from vault.")
+            }
             is CipherSiloResult.Failure -> _state.update { it.copy(message = res.error.message) }
         }
     }
