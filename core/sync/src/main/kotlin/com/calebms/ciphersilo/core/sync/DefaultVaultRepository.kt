@@ -20,7 +20,9 @@ import com.calebms.ciphersilo.core.model.UsageTimeframe
 import com.calebms.ciphersilo.core.model.VaultFile
 import com.calebms.ciphersilo.core.model.VaultFolder
 import com.calebms.ciphersilo.core.model.VaultRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
@@ -353,6 +355,17 @@ class DefaultVaultRepository(
         return when (val res = journalEngine.rebuildLocalIndexFromBucket(mk)) {
             is CipherSiloResult.Success -> CipherSiloResult.Success(Unit)
             is CipherSiloResult.Failure -> res
+        }
+    }
+
+    override suspend fun refreshVaultFromBucket(): CipherSiloResult<Unit> = withContext(Dispatchers.IO) {
+        val mk = requireMasterKey() ?: return@withContext CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+        when (val pulled = journalEngine.pullRemoteChanges(mk)) {
+            is CipherSiloResult.Success -> {
+                backupPipeline.reconcileLocalPresence()
+                CipherSiloResult.Success(Unit)
+            }
+            is CipherSiloResult.Failure -> pulled
         }
     }
 

@@ -38,7 +38,8 @@ import kotlinx.coroutines.launch
 fun SettingsScreen(
     controller: SettingsController,
     notificationsEnabled: Boolean = true,
-    onConfigureNotifications: () -> Unit = {}
+    onConfigureNotifications: () -> Unit = {},
+    onRequestBiometricToggle: ((Boolean) -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
     val prefs by controller.preferences.collectAsState(initial = SyncPreferences())
@@ -182,7 +183,13 @@ fun SettingsScreen(
                     Text("Biometric App Lock")
                     Switch(
                         checked = prefs.biometricLockEnabled,
-                        onCheckedChange = { scope.launch { controller.toggleBiometricLock(it) } }
+                        onCheckedChange = { enabled ->
+                            if (onRequestBiometricToggle != null) {
+                                onRequestBiometricToggle(enabled)
+                            } else {
+                                scope.launch { controller.toggleBiometricLock(enabled) }
+                            }
+                        }
                     )
                 }
                 OutlinedButton(onClick = { showRotateDialog = true }, modifier = Modifier.fillMaxWidth()) {

@@ -164,24 +164,29 @@ class VaultBootstrapper(
     suspend fun unlockWithPassphrase(
         config: BucketConfig,
         passphrase: CharArray,
-        deviceFriendlyName: String
+        deviceFriendlyName: String,
+        rebuildLocalIndex: Boolean = true
     ): CipherSiloResult<VaultUnlockOutcome> = unlockInternal(
         config = config,
-        deviceFriendlyName = deviceFriendlyName
+        deviceFriendlyName = deviceFriendlyName,
+        rebuildLocalIndex = rebuildLocalIndex
     ) { vaultJson -> crypto.unlockWithPassphrase(vaultJson, passphrase) }
 
     suspend fun unlockWithRecoveryKey(
         config: BucketConfig,
         mnemonicWords: List<String>,
-        deviceFriendlyName: String
+        deviceFriendlyName: String,
+        rebuildLocalIndex: Boolean = true
     ): CipherSiloResult<VaultUnlockOutcome> = unlockInternal(
         config = config,
-        deviceFriendlyName = deviceFriendlyName
+        deviceFriendlyName = deviceFriendlyName,
+        rebuildLocalIndex = rebuildLocalIndex
     ) { vaultJson -> crypto.unlockWithRecoveryKey(vaultJson, mnemonicWords) }
 
     private suspend fun unlockInternal(
         config: BucketConfig,
         deviceFriendlyName: String,
+        rebuildLocalIndex: Boolean,
         unwrap: (String) -> CipherSiloResult<MasterKey>
     ): CipherSiloResult<VaultUnlockOutcome> {
         val vaultJson = when (val fetched = downloadVaultJson()) {
@@ -205,12 +210,35 @@ class VaultBootstrapper(
             localDeviceId = deviceId,
             clockEpochMs = clockEpochMs
         )
-        val pullSummary = when (val rebuilt = syncEngine.rebuildLocalIndexFromBucket(masterKey)) {
-            is CipherSiloResult.Success -> rebuilt.value
+        val pullSummary = when (
+            val pulled = if (rebuildLocalIndex) {
+                syncEngine.rebuildLocalIndexFromBucket(masterKey)
+            } else {
+                // Non-destructive merge: preserves all locally indexed files, folders & pending journal ops.
+                syncEngine.pullRemoteChanges(masterKey)
+            }
+        ) {
+            is CipherSiloResult.Success -> pulled.value
             is CipherSiloResult.Failure -> {
                 masterKey.close()
-                return rebuilt
+                return pulled
             }
+        }
+
+        if (localStore.getMainRootFolder() == null) {
+            val now = clockEpochMs()
+            localStore.upsertFolder(
+                VaultFolder(
+                    folderId = MAIN_ROOT_FOLDER_ID,
+                    parentId = null,
+                    name = "Main",
+                    isMainRoot = true,
+                    createdAtEpochMs = now,
+                    updatedAtEpochMs = now,
+                    isDeleted = false,
+                    modifiedByDeviceId = deviceId
+                )
+            )
         }
 
         val profile = DeviceProfile(

@@ -78,6 +78,7 @@ class BackupPipelineEngine(
     private val deviceFriendlyName: String,
     private val appVersion: String = "0.1.0",
     private val compactionThreshold: Int = JournalSyncEngine.DEFAULT_COMPACTION_THRESHOLD,
+    private val journalFlushBatchSize: Int = DEFAULT_JOURNAL_FLUSH_BATCH_SIZE,
     private val constraintChecker: PreflightConstraintChecker = PreflightConstraintChecker { null },
     private val uploader: ResumableMultipartUploader = ResumableMultipartUploader(),
     private val clockEpochMs: () -> Long = System::currentTimeMillis
@@ -173,6 +174,8 @@ class BackupPipelineEngine(
             }
 
             var uploadedCount = 0
+            var uploadsSinceFlush = 0
+            var lastFlushedSeq: Long? = null
             var pausedMidCycle = false
             for ((index, task) in pendingUploads.withIndex()) {
                 if (pauseRequested) {
@@ -195,6 +198,26 @@ class BackupPipelineEngine(
                             break
                         }
                         uploadedCount++
+                        uploadsSinceFlush++
+                        if (journalFlushBatchSize > 0 && uploadsSinceFlush >= journalFlushBatchSize) {
+                            when (val batchFlush = journalEngine.flushPendingJournal(masterKey)) {
+                                is CipherSiloResult.Success -> {
+                                    lastFlushedSeq = batchFlush.value ?: lastFlushedSeq
+                                    uploadsSinceFlush = 0
+                                }
+                                is CipherSiloResult.Failure -> {
+                                    _syncState.update {
+                                        it.copy(
+                                            isSyncing = false,
+                                            activeUploads = 0,
+                                            statusMessage = batchFlush.error.message,
+                                            lastError = batchFlush.error
+                                        )
+                                    }
+                                    return@withContext batchFlush
+                                }
+                            }
+                        }
                     }
                     is CipherSiloResult.Failure -> {
                         _syncState.update {
@@ -210,18 +233,18 @@ class BackupPipelineEngine(
                 }
             }
 
-            // 5. Batched journal flush once per cycle (Hard Guardrail #6).
-            val flushedSeq = if (!pausedMidCycle || uploadedCount > 0) {
+            // 5. Batched journal flush for any remaining mutations (Hard Guardrail #6).
+            val flushedSeq = if (!pausedMidCycle || uploadsSinceFlush > 0) {
                 _syncState.update { it.copy(statusMessage = "Syncing encrypted index...") }
                 when (val flushed = journalEngine.flushPendingJournal(masterKey)) {
-                    is CipherSiloResult.Success -> flushed.value
+                    is CipherSiloResult.Success -> flushed.value ?: lastFlushedSeq
                     is CipherSiloResult.Failure -> {
                         _syncState.update { it.copy(isSyncing = false, activeUploads = 0, statusMessage = flushed.error.message, lastError = flushed.error) }
                         return@withContext flushed
                     }
                 }
             } else {
-                null
+                lastFlushedSeq
             }
 
             if (pausedMidCycle) {
@@ -283,31 +306,48 @@ class BackupPipelineEngine(
         }
     }
 
-    private suspend fun reconcileDeletedLocalFiles(): Int {
-        var count = 0
+    /**
+     * Lightweight local MediaStore presence check for all active vault files.
+     * Never creates tombstones and never deletes remote cloud blobs.
+     */
+    suspend fun reconcileLocalPresence(): Int = withContext(Dispatchers.IO) {
+        var changed = 0
         val now = clockEpochMs()
         for (record in localStore.getAllFileRecordsIncludingDeleted()) {
             val file = record.file
             if (file.isDeleted) continue
-            val uri = file.localUri ?: continue
-            if (file.localPresenceState != LocalPresenceState.LOCAL_AND_BACKED_UP) continue
-
-            if (!mediaSource.exists(uri)) {
-                // Local-only update: NEVER creates a tombstone and NEVER deletes remote blobs!
-                localStore.upsertFileRecord(
-                    record.copy(
-                        file = file.copy(
-                            localUri = null,
-                            localPresenceState = LocalPresenceState.CLOUD_ONLY,
-                            localLastCheckedAtEpochMs = now
+            val uri = file.localUri
+            if (uri != null) {
+                if (mediaSource.exists(uri)) {
+                    if (file.localPresenceState != LocalPresenceState.LOCAL_AND_BACKED_UP) {
+                        localStore.upsertFileRecord(
+                            record.copy(
+                                file = file.copy(
+                                    localPresenceState = LocalPresenceState.LOCAL_AND_BACKED_UP,
+                                    localLastCheckedAtEpochMs = now
+                                )
+                            )
+                        )
+                        changed++
+                    }
+                } else if (file.localPresenceState != LocalPresenceState.CLOUD_ONLY) {
+                    localStore.upsertFileRecord(
+                        record.copy(
+                            file = file.copy(
+                                localUri = null,
+                                localPresenceState = LocalPresenceState.CLOUD_ONLY,
+                                localLastCheckedAtEpochMs = now
+                            )
                         )
                     )
-                )
-                count++
+                    changed++
+                }
             }
         }
-        return count
+        changed
     }
+
+    private suspend fun reconcileDeletedLocalFiles(): Int = reconcileLocalPresence()
 
     private suspend fun scanAndEnqueueRules(masterKey: MasterKey): Int {
         var deduplicated = 0
@@ -315,6 +355,7 @@ class BackupPipelineEngine(
             .filter { it.direction == TransferDirection.UPLOAD }
             .map { it.localUri }
             .toMutableSet()
+        val mainRootId = localStore.getMainRootFolder()?.folderId ?: VaultBootstrapper.MAIN_ROOT_FOLDER_ID
         val now = clockEpochMs()
 
         for (rule in localStore.getBackupRules().filter { it.enabled }) {
@@ -371,7 +412,7 @@ class BackupPipelineEngine(
                     direction = TransferDirection.UPLOAD,
                     fileId = fileId,
                     localUri = candidate.localUri,
-                    targetFolderId = rule.targetFolderId,
+                    targetFolderId = rule.targetFolderId.ifBlank { mainRootId },
                     status = TransferStatus.QUEUED,
                     bytesTransferred = 0L,
                     totalBytes = encryptedSize,
@@ -539,5 +580,9 @@ class BackupPipelineEngine(
         val digest = ByteArray(32)
         hasher.doFinalize(digest)
         return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    companion object {
+        const val DEFAULT_JOURNAL_FLUSH_BATCH_SIZE = 20
     }
 }
