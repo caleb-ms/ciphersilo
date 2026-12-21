@@ -234,6 +234,40 @@ wrappedDek = nonce24 || XChaCha20-Poly1305-IETF(
 
 Binding both `fileId` and `blobId` prevents a tampered manifest from swapping DEKs between records.
 
+### 6.3 Encrypted Cloud Thumbnail Object Spec (`thumbs/<shard>/<blobId>.enc`)
+
+* **Object key:** `thumbs/<shard>/<blobId>.enc`, where `<shard>` is the first 2 lowercase hex characters of `blobId` (matching `blobs/`).
+* **Plaintext format:** WebP image scaled proportionally to a maximum edge of `256 px`, quality `~75` (target `~10–30 KiB`).
+* **Independent key derivation (zero nonce reuse with blob chunks):**
+  ```text
+  thumbKey = HKDF-SHA256(
+      ikm    = fileDek,
+      salt   = empty (32 zero bytes per RFC 5869),
+      info   = UTF8("ciphersilo-thumb-v1"),
+      length = 32
+  )
+  ```
+* **30-Byte Binary Header (`CST1`):**
+
+| Byte Offset | Length | Field | Value / Encoding |
+| :---: | :---: | :--- | :--- |
+| `0..3` | 4 | Magic | `0x43 0x53 0x54 0x31` (ASCII `"CST1"`) |
+| `4` | 1 | Format Version | `0x01` |
+| `5` | 1 | Cipher Suite ID | `0x01` (`xchacha20poly1305-argon2id-blake3-v1`) |
+| `6..29` | 24 | Nonce | Fresh random 24-byte CSPRNG nonce |
+
+* **Ciphertext + Tag (Offset `30..EOF`):**
+  ```text
+  XChaCha20-Poly1305-IETF(
+      key       = thumbKey,
+      nonce     = header[6..29],
+      plaintext = webpBytes,
+      ad        = UTF8("ciphersilo:v1:thumb:" + blobId)
+  )
+  ```
+* **Backward compatibility:** Thumbnails are strictly optional. Older vaults and files with `hasThumbnail == false` (or missing `hasThumbnail` in v1 journals/snapshots) continue to load, stream, and decrypt identically.
+* **Garbage collection:** When an unreferenced blob is permanently deleted from the vault, clients also issue `DELETE thumbs/<shard>/<blobId>.enc` (ignoring `404` / `NoSuchKey`).
+
 ---
 
 ## 7. Local Device Key Storage & Credential Manager Safety

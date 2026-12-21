@@ -24,9 +24,11 @@ import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.rounded.RateReview
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.ScreenshotMonitor
+import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -92,6 +95,8 @@ fun SettingsScreen(
     onRequestBiometricToggle: ((Boolean) -> Unit)? = null,
     blockViewerScreenshots: Boolean = false,
     onToggleBlockViewerScreenshots: (Boolean) -> Unit = {},
+    loadCloudThumbnailsOnMobileData: Boolean = false,
+    onToggleCloudThumbnailsOnMobileData: (Boolean) -> Unit = {},
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     onSelectThemeMode: (ThemeMode) -> Unit = {},
     bucketPreset: ProviderPreset = ProviderPreset.CUSTOM_S3,
@@ -105,9 +110,11 @@ fun SettingsScreen(
     val devices by controller.connectedDevices.collectAsState(initial = emptyList())
     val status by controller.statusMessage.collectAsState()
     val report by controller.exportedReport.collectAsState()
+    val backfillProgress by controller.backfillProgressText.collectAsState()
 
     var showRotateDialog by remember { mutableStateOf(false) }
     var showCreditsDialog by remember { mutableStateOf(false) }
+    var backfillJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var newPass by remember { mutableStateOf("") }
     var confirmPass by remember { mutableStateOf("") }
 
@@ -321,6 +328,26 @@ fun SettingsScreen(
                     }
                 }
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Rounded.SignalCellularAlt, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Load cloud thumbnails on mobile data", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Off by default to save cellular bandwidth",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = loadCloudThumbnailsOnMobileData,
+                    onCheckedChange = onToggleCloudThumbnailsOnMobileData
+                )
+            }
         }
 
         // Security Card
@@ -446,6 +473,40 @@ fun SettingsScreen(
                 Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Rebuild Local Index from Bucket")
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val activeProgress = backfillProgress
+                OutlinedButton(
+                    onClick = {
+                        if (activeProgress != null) {
+                            backfillJob?.cancel()
+                            backfillJob = null
+                        } else {
+                            backfillJob = scope.launch { controller.generateMissingThumbnails() }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (activeProgress != null) "Cancel Thumbnail Generation" else "Generate missing thumbnails")
+                }
+                Text(
+                    text = activeProgress ?: "Creates encrypted previews for already-backed-up local photos & videos",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
+            OutlinedButton(
+                onClick = { controller.clearThumbnailCache() },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Clear thumbnail cache")
             }
             OutlinedButton(
                 onClick = { scope.launch { controller.generateRedactedUsageReport() } },

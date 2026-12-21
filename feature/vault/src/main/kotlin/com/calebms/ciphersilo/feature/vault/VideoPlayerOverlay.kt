@@ -62,18 +62,26 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
 import com.calebms.ciphersilo.core.model.CipherSiloResult
+import com.calebms.ciphersilo.core.model.EncryptedVideoStreamSession
 import com.calebms.ciphersilo.core.model.LocalPresenceState
 import com.calebms.ciphersilo.core.model.MediaPreviewSource
 import com.calebms.ciphersilo.core.model.PreviewLoadState
+import com.calebms.ciphersilo.core.model.RangeNotSupportedException
 import com.calebms.ciphersilo.core.model.VaultFile
 import com.calebms.ciphersilo.core.model.VaultFolder
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private val VideoBackdrop = Color(0xFF050908)
-private const val METERED_VIDEO_CONFIRM_BYTES = 15L * 1024L * 1024L
+
+private sealed interface PlaybackMode {
+    data object Idle : PlaybackMode
+    data class LocalOrCachedUri(val uri: String) : PlaybackMode
+    data class EncryptedStream(val session: EncryptedVideoStreamSession) : PlaybackMode
+}
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -99,31 +107,65 @@ fun VideoPlayerOverlay(
     val hasLocalCopy = file.localPresenceState == LocalPresenceState.LOCAL_AND_BACKED_UP &&
         !file.localUri.isNullOrBlank()
 
-    var playableUri by remember(file.fileId, file.localUri) {
-        mutableStateOf(
+    var playbackMode by remember(file.fileId, file.localUri) {
+        mutableStateOf<PlaybackMode>(
             when {
-                hasLocalCopy -> file.localUri
-                else -> previewSource.getCachedPreviewUri(file.fileId)
+                hasLocalCopy -> PlaybackMode.LocalOrCachedUri(file.localUri!!)
+                else -> PlaybackMode.Idle
             }
         )
     }
+    var activeStreamSession by remember(file.fileId) { mutableStateOf<EncryptedVideoStreamSession?>(null) }
+    var isBuffering by remember(file.fileId) { mutableStateOf(false) }
     var previewState by remember(file.fileId) { mutableStateOf<PreviewLoadState>(PreviewLoadState.Idle) }
     var previewJob by remember(file.fileId) { mutableStateOf<Job?>(null) }
     var showMeteredConfirm by remember(file.fileId) { mutableStateOf(false) }
-    var playbackError by remember(file.fileId, playableUri) { mutableStateOf<String?>(null) }
+    var playbackError by remember(file.fileId) { mutableStateOf<String?>(null) }
+    var rangeRejected by remember(file.fileId) { mutableStateOf(false) }
 
     var showInfoSheet by remember { mutableStateOf(false) }
     var showMoveSheet by remember { mutableStateOf(false) }
 
-    val startDownloadAndPlay: () -> Unit = {
+    val startCacheFallbackAndPlay: () -> Unit = {
+        activeStreamSession?.close()
+        activeStreamSession = null
         playbackError = null
+        rangeRejected = false
+        playbackMode = PlaybackMode.Idle
         previewJob?.cancel()
         previewJob = scope.launch {
             previewSource.loadPreview(file).collect { state ->
                 previewState = state
                 if (state is PreviewLoadState.Ready) {
-                    playableUri = state.localFileUri
+                    playbackMode = PlaybackMode.LocalOrCachedUri(state.localFileUri)
                 }
+            }
+        }
+    }
+
+    val startEncryptedStream: () -> Unit = {
+        playbackError = null
+        rangeRejected = false
+        activeStreamSession?.close()
+        when (val opened = previewSource.openVideoStream(file)) {
+            is CipherSiloResult.Success -> {
+                activeStreamSession = opened.value
+                playbackMode = PlaybackMode.EncryptedStream(opened.value)
+            }
+            is CipherSiloResult.Failure -> {
+                rangeRejected = true
+                playbackError = "Streaming unavailable (${opened.error.message}). Download to temporary cache to play."
+            }
+        }
+    }
+
+    // Auto-start zero-disk encrypted streaming on Wi-Fi; confirm on metered/cellular networks.
+    LaunchedEffect(file.fileId, hasLocalCopy) {
+        if (!hasLocalCopy && playbackMode is PlaybackMode.Idle) {
+            if (isMeteredNetwork(context)) {
+                showMeteredConfirm = true
+            } else {
+                startEncryptedStream()
             }
         }
     }
@@ -131,6 +173,8 @@ fun VideoPlayerOverlay(
     DisposableEffect(file.fileId) {
         onDispose {
             previewJob?.cancel()
+            activeStreamSession?.close()
+            activeStreamSession = null
             previewSource.clearPreview(file.fileId)
         }
     }
@@ -139,18 +183,18 @@ fun VideoPlayerOverlay(
         AlertDialog(
             onDismissRequest = { showMeteredConfirm = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("Download preview on metered network?") },
+            title = { Text("Stream video on mobile data?") },
             text = {
                 Text(
                     "\"${file.displayName}\" is ${formatPlainBytes(file.plainSizeBytes)}. " +
-                        "Decrypting it into temporary playback cache will use mobile/metered data."
+                        "Streams ~4 MiB encrypted chunks as you watch without saving plaintext to disk."
                 )
             },
             confirmButton = {
                 Button(onClick = {
                     showMeteredConfirm = false
-                    startDownloadAndPlay()
-                }) { Text("Download & Play") }
+                    startEncryptedStream()
+                }) { Text("Stream Video") }
             },
             dismissButton = {
                 TextButton(onClick = { showMeteredConfirm = false }) { Text("Cancel") }
@@ -184,17 +228,54 @@ fun VideoPlayerOverlay(
             .fillMaxSize()
             .background(VideoBackdrop)
     ) {
-        val activeUri = playableUri
-        if (activeUri != null && playbackError == null) {
+        val currentMode = playbackMode
+        if (currentMode !is PlaybackMode.Idle && playbackError == null) {
             ExoPlayerSurface(
-                mediaUri = activeUri,
-                onPlaybackError = { message ->
-                    playbackError = message
+                mode = currentMode,
+                onBufferingChanged = { isBuffering = it },
+                onPlaybackError = { err ->
+                    val isRangeErr = hasCause<RangeNotSupportedException>(err)
+                    rangeRejected = isRangeErr
+                    playbackError = if (isRangeErr) {
+                        "Your storage server rejected byte-range streaming. You can download to temporary cache or save the file."
+                    } else {
+                        "Unable to play this video stream directly. Try downloading to temporary cache or saving to your device."
+                    }
+                    activeStreamSession?.close()
+                    activeStreamSession = null
                 },
                 modifier = Modifier.fillMaxSize()
             )
+
+            if (isBuffering) {
+                Surface(
+                    modifier = Modifier.align(Alignment.Center),
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.Black.copy(alpha = 0.65f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.5.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = if (currentMode is PlaybackMode.EncryptedStream) {
+                                "Buffering encrypted stream…"
+                            } else {
+                                "Buffering…"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
         } else {
-            // Pre-play cloud-only card OR codec/playback error card
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -226,7 +307,8 @@ fun VideoPlayerOverlay(
                             textAlign = TextAlign.Center
                         )
                         Text(
-                            text = playbackError ?: "Cloud only • ${formatPlainBytes(file.plainSizeBytes)}",
+                            text = playbackError
+                                ?: "Cloud only • ${formatPlainBytes(file.plainSizeBytes)}\nStreams ~4 MiB chunks as you watch",
                             style = MaterialTheme.typography.bodySmall,
                             color = if (playbackError != null) {
                                 MaterialTheme.colorScheme.error
@@ -237,20 +319,23 @@ fun VideoPlayerOverlay(
                         )
 
                         if (playbackError != null) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                OutlinedButton(onClick = { onDownloadFile(file) }) {
-                                    Text("Download", color = Color.White)
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(onClick = startCacheFallbackAndPlay) {
+                                    Text("Download to Cache & Play")
                                 }
-                                Button(onClick = {
-                                    if (hasLocalCopy && activeUri == file.localUri) {
-                                        startDownloadAndPlay()
-                                    } else {
-                                        playbackError = null
-                                        playableUri = null
-                                        startDownloadAndPlay()
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    if (!rangeRejected && !hasLocalCopy) {
+                                        OutlinedButton(onClick = startEncryptedStream) {
+                                            Text("Retry Stream", color = Color.White)
+                                        }
                                     }
-                                }) {
-                                    Text(if (hasLocalCopy && activeUri == file.localUri) "Play from cloud" else "Retry")
+                                    OutlinedButton(onClick = { onDownloadFile(file) }) {
+                                        Text("Save to Device", color = Color.White)
+                                    }
                                 }
                             }
                         } else when (val p = previewState) {
@@ -285,21 +370,18 @@ fun VideoPlayerOverlay(
                                     color = MaterialTheme.colorScheme.error,
                                     textAlign = TextAlign.Center
                                 )
-                                Button(onClick = startDownloadAndPlay) {
+                                Button(onClick = startCacheFallbackAndPlay) {
                                     Text("Retry Download & Play")
                                 }
                             }
                             else -> {
-                                Button(onClick = {
-                                    if (file.plainSizeBytes > METERED_VIDEO_CONFIRM_BYTES && isMeteredNetwork(context)) {
-                                        showMeteredConfirm = true
-                                    } else {
-                                        startDownloadAndPlay()
-                                    }
-                                }) {
+                                Button(onClick = { startEncryptedStream() }) {
                                     Icon(Icons.Rounded.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Download & Play")
+                                    Text("Stream Video")
+                                }
+                                TextButton(onClick = startCacheFallbackAndPlay) {
+                                    Text("Download to Cache & Play", color = Color.White.copy(alpha = 0.85f))
                                 }
                             }
                         }
@@ -371,8 +453,9 @@ fun VideoPlayerOverlay(
 @OptIn(UnstableApi::class)
 @Composable
 private fun ExoPlayerSurface(
-    mediaUri: String,
-    onPlaybackError: (String) -> Unit,
+    mode: PlaybackMode,
+    onBufferingChanged: (Boolean) -> Unit,
+    onPlaybackError: (PlaybackException) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -382,18 +465,34 @@ private fun ExoPlayerSurface(
         ExoPlayer.Builder(context).build()
     }
 
-    LaunchedEffect(exoPlayer, mediaUri) {
-        exoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(mediaUri)))
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
+    LaunchedEffect(exoPlayer, mode) {
+        when (mode) {
+            is PlaybackMode.LocalOrCachedUri -> {
+                exoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(mode.uri)))
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = true
+            }
+            is PlaybackMode.EncryptedStream -> {
+                val streamUri = Uri.parse("ciphersilo://stream/${mode.session.fileId}")
+                val source = ProgressiveMediaSource.Factory(EncryptedChunkDataSource.Factory(mode.session))
+                    .createMediaSource(MediaItem.fromUri(streamUri))
+                exoPlayer.setMediaSource(source)
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = true
+            }
+            PlaybackMode.Idle -> Unit
+        }
     }
 
     DisposableEffect(exoPlayer, lifecycleOwner) {
         val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                onBufferingChanged(playbackState == Player.STATE_BUFFERING)
+            }
+
             override fun onPlayerError(error: PlaybackException) {
-                onPlaybackError(
-                    "Unable to play this video format on this device. You can download it to open in an external player."
-                )
+                onBufferingChanged(false)
+                onPlaybackError(error)
             }
         }
         val observer = LifecycleEventObserver { _, event ->
@@ -428,4 +527,15 @@ private fun ExoPlayerSurface(
             }
         }
     )
+}
+
+private inline fun <reified T : Throwable> hasCause(throwable: Throwable?): Boolean {
+    var cursor = throwable
+    var depth = 0
+    while (cursor != null && depth < 10) {
+        if (cursor is T) return true
+        cursor = cursor.cause
+        depth++
+    }
+    return false
 }

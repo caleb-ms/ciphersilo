@@ -28,6 +28,10 @@ interface SettingsGateway {
     suspend fun changePassphrase(newPassphrase: CharArray): CipherSiloResult<Unit>
     suspend fun lockVaultNow()
     fun exportRedactedUsageReport(summary: UsageSummary): String
+    fun clearThumbnailCache() {}
+    suspend fun backfillMissingThumbnails(
+        onProgress: (processed: Int, total: Int, generated: Int) -> Unit
+    ): CipherSiloResult<String> = CipherSiloResult.Success("No missing thumbnails found.")
 }
 
 class SettingsController(
@@ -45,6 +49,9 @@ class SettingsController(
 
     private val _exportedReport = MutableStateFlow<String?>(null)
     val exportedReport: StateFlow<String?> = _exportedReport.asStateFlow()
+
+    private val _backfillProgressText = MutableStateFlow<String?>(null)
+    val backfillProgressText: StateFlow<String?> = _backfillProgressText.asStateFlow()
 
     suspend fun changePassphrase(newPassphrase: String, confirmPassphrase: String) {
         if (newPassphrase.length < 8) {
@@ -95,6 +102,34 @@ class SettingsController(
     suspend fun generateRedactedUsageReport() {
         val summary = repository.observeUsageSummary(UsageTimeframe.ALL_TIME).first()
         _exportedReport.value = settingsGateway.exportRedactedUsageReport(summary)
+    }
+
+    fun clearThumbnailCache() {
+        settingsGateway.clearThumbnailCache()
+        _statusMessage.value = "Thumbnail cache cleared."
+    }
+
+    suspend fun generateMissingThumbnails() {
+        _backfillProgressText.value = "Scanning local photos & videos…"
+        try {
+            when (
+                val res = settingsGateway.backfillMissingThumbnails { processed, total, generated ->
+                    _backfillProgressText.value = if (total == 0) {
+                        "No missing thumbnails found."
+                    } else {
+                        "Processing $processed / $total ($generated uploaded)…"
+                    }
+                }
+            ) {
+                is CipherSiloResult.Success -> _statusMessage.value = res.value
+                is CipherSiloResult.Failure -> _statusMessage.value = res.error.message
+            }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            _statusMessage.value = "Thumbnail generation cancelled."
+            throw ce
+        } finally {
+            _backfillProgressText.value = null
+        }
     }
 
     fun reportStatus(message: String) {

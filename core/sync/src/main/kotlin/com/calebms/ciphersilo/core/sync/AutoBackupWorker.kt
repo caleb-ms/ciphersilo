@@ -30,6 +30,9 @@ import java.util.concurrent.TimeUnit
 object BackupWorkerRegistry {
     @Volatile
     var runner: (suspend () -> CipherSiloResult<BackupCycleReport>)? = null
+
+    @Volatile
+    var onWorkerStopped: (suspend () -> Unit)? = null
 }
 
 class AutoBackupWorker(
@@ -50,6 +53,8 @@ class AutoBackupWorker(
             }
         } catch (cancel: CancellationException) {
             throw cancel
+        } finally {
+            runCatching { BackupWorkerRegistry.onWorkerStopped?.invoke() }
         }
     }
 

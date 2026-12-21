@@ -61,7 +61,9 @@ data class FileEntity(
     val modifiedByDeviceId: String,
     val localUri: String?,
     val localPresenceState: String,
-    val localLastCheckedAt: Long?
+    val localLastCheckedAt: Long?,
+    @ColumnInfo(defaultValue = "0") val hasThumbnail: Boolean = false,
+    val thumbEncryptedSizeBytes: Long? = null
 )
 
 @Entity(tableName = "backup_rules")
@@ -180,7 +182,9 @@ fun FileEntity.toDomain(): VaultFile = VaultFile(
     isDeleted = isDeleted,
     localUri = localUri,
     localPresenceState = LocalPresenceState.valueOf(localPresenceState),
-    localLastCheckedAtEpochMs = localLastCheckedAt
+    localLastCheckedAtEpochMs = localLastCheckedAt,
+    hasThumbnail = hasThumbnail,
+    thumbEncryptedSizeBytes = thumbEncryptedSizeBytes
 )
 
 fun VaultFile.toEntity(modifiedByDeviceId: String = ""): FileEntity = FileEntity(
@@ -200,7 +204,9 @@ fun VaultFile.toEntity(modifiedByDeviceId: String = ""): FileEntity = FileEntity
     modifiedByDeviceId = modifiedByDeviceId,
     localUri = localUri,
     localPresenceState = localPresenceState.name,
-    localLastCheckedAt = localLastCheckedAtEpochMs
+    localLastCheckedAt = localLastCheckedAtEpochMs,
+    hasThumbnail = hasThumbnail,
+    thumbEncryptedSizeBytes = thumbEncryptedSizeBytes
 )
 
 fun BackupRuleEntity.toDomain(): BackupRule = BackupRule(

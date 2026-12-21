@@ -181,4 +181,21 @@ interface CryptoEngine {
         objectKey: String,
         envelopeBytes: ByteArray
     ): CipherSiloResult<String>
+
+    /** Derives the dedicated 256-bit thumbnail key from [fileDek] via HKDF-SHA256. */
+    fun deriveThumbnailKey(fileDek: FileDek): SensitiveBytes
+
+    /** Encrypts a WebP thumbnail under `CST1` framing bound to [blobId]. */
+    fun encryptThumbnail(
+        blobId: String,
+        fileDek: FileDek,
+        webpPlaintext: ByteArray
+    ): CipherSiloResult<ByteArray>
+
+    /** Decrypts and authenticates a `CST1` thumbnail bound to [expectedBlobId]. */
+    fun decryptThumbnail(
+        expectedBlobId: String,
+        fileDek: FileDek,
+        encryptedThumbBytes: ByteArray
+    ): CipherSiloResult<ByteArray>
 }

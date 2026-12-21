@@ -707,6 +707,107 @@ class CipherSiloCryptoEngine(
         }
     }
 
+    override fun deriveThumbnailKey(fileDek: FileDek): SensitiveBytes {
+        val dekBytes = fileDek.secret.copyBytes()
+        return try {
+            val derived = HkdfSha256.deriveKey(
+                ikm = dekBytes,
+                salt = ByteArray(0),
+                info = CryptoConstants.THUMB_HKDF_INFO.toByteArray(StandardCharsets.UTF_8),
+                outputLength = CryptoConstants.KEY_SIZE_BYTES
+            )
+            SensitiveBytes(derived)
+        } finally {
+            dekBytes.fill(0)
+        }
+    }
+
+    override fun encryptThumbnail(
+        blobId: String,
+        fileDek: FileDek,
+        webpPlaintext: ByteArray
+    ): CipherSiloResult<ByteArray> {
+        if (parseBlobIdHex(blobId) == null) {
+            return CipherSiloResult.Failure(
+                CipherSiloError.CryptoError.InternalFailure("blobId must be 32 lowercase hex chars")
+            )
+        }
+        val thumbKey = deriveThumbnailKey(fileDek)
+        val thumbKeyBytes = thumbKey.copyBytes()
+        val nonce = primitives.randomBytes(CryptoConstants.NONCE_SIZE_BYTES)
+        return try {
+            val header = ByteArray(CryptoConstants.THUMB_HEADER_SIZE_BYTES)
+            System.arraycopy(CryptoConstants.THUMB_MAGIC, 0, header, 0, 4)
+            header[4] = CryptoConstants.VAULT_FORMAT_VERSION_BYTE
+            header[5] = CryptoConstants.CIPHER_SUITE_BYTE
+            System.arraycopy(nonce, 0, header, 6, CryptoConstants.NONCE_SIZE_BYTES)
+
+            val cipher = primitives.xChaCha20Poly1305Encrypt(
+                plaintext = webpPlaintext,
+                associatedData = CryptoConstants.thumbAssociatedData(blobId),
+                nonce = nonce,
+                key = thumbKeyBytes
+            )
+            val out = ByteArray(header.size + cipher.size)
+            System.arraycopy(header, 0, out, 0, header.size)
+            System.arraycopy(cipher, 0, out, header.size, cipher.size)
+            CipherSiloResult.Success(out)
+        } catch (t: Throwable) {
+            CipherSiloResult.Failure(
+                CipherSiloError.CryptoError.InternalFailure("Failed to encrypt thumbnail", t)
+            )
+        } finally {
+            thumbKeyBytes.fill(0)
+            thumbKey.close()
+        }
+    }
+
+    override fun decryptThumbnail(
+        expectedBlobId: String,
+        fileDek: FileDek,
+        encryptedThumbBytes: ByteArray
+    ): CipherSiloResult<ByteArray> {
+        if (parseBlobIdHex(expectedBlobId) == null) {
+            return CipherSiloResult.Failure(CipherSiloError.CryptoError.MalformedHeader)
+        }
+        val minSize = CryptoConstants.THUMB_HEADER_SIZE_BYTES + CryptoConstants.POLY1305_TAG_SIZE_BYTES
+        if (encryptedThumbBytes.size < minSize) {
+            return CipherSiloResult.Failure(CipherSiloError.CryptoError.UnexpectedTruncation)
+        }
+        val header = encryptedThumbBytes.copyOfRange(0, CryptoConstants.THUMB_HEADER_SIZE_BYTES)
+        if (!header.copyOfRange(0, 4).contentEquals(CryptoConstants.THUMB_MAGIC)) {
+            return CipherSiloResult.Failure(CipherSiloError.CryptoError.MalformedHeader)
+        }
+        if (header[4] != CryptoConstants.VAULT_FORMAT_VERSION_BYTE ||
+            header[5] != CryptoConstants.CIPHER_SUITE_BYTE
+        ) {
+            return CipherSiloResult.Failure(CipherSiloError.CryptoError.MalformedHeader)
+        }
+        val nonce = header.copyOfRange(6, CryptoConstants.THUMB_HEADER_SIZE_BYTES)
+        val cipher = encryptedThumbBytes.copyOfRange(
+            CryptoConstants.THUMB_HEADER_SIZE_BYTES,
+            encryptedThumbBytes.size
+        )
+        val thumbKey = deriveThumbnailKey(fileDek)
+        val thumbKeyBytes = thumbKey.copyBytes()
+        return try {
+            val plain = primitives.xChaCha20Poly1305Decrypt(
+                ciphertextAndTag = cipher,
+                associatedData = CryptoConstants.thumbAssociatedData(expectedBlobId),
+                nonce = nonce,
+                key = thumbKeyBytes
+            ) ?: return CipherSiloResult.Failure(CipherSiloError.CryptoError.AuthenticationFailed)
+            CipherSiloResult.Success(plain)
+        } catch (t: Throwable) {
+            CipherSiloResult.Failure(
+                CipherSiloError.CryptoError.InternalFailure("Failed to decrypt thumbnail", t)
+            )
+        } finally {
+            thumbKeyBytes.fill(0)
+            thumbKey.close()
+        }
+    }
+
     private fun parseAndValidateEnvelope(vaultJsonUtf8: String): CipherSiloResult<VaultEnvelopeDto> {
         val dto = try {
             json.decodeFromString<VaultEnvelopeDto>(vaultJsonUtf8)

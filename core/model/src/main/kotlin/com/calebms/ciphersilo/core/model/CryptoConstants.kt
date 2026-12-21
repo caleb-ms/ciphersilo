@@ -17,6 +17,9 @@ object CryptoConstants {
     /** ASCII "CSM1" magic bytes for encrypted manifest/journal/device envelopes. */
     val MANIFEST_MAGIC: ByteArray = byteArrayOf(0x43, 0x53, 0x4D, 0x31)
 
+    /** ASCII "CST1" magic bytes for encrypted cloud WebP thumbnails. */
+    val THUMB_MAGIC: ByteArray = byteArrayOf(0x43, 0x53, 0x54, 0x31)
+
     const val KEY_SIZE_BYTES: Int = 32
     const val NONCE_SIZE_BYTES: Int = 24
     const val POLY1305_TAG_SIZE_BYTES: Int = 16
@@ -25,6 +28,8 @@ object CryptoConstants {
 
     const val BLOB_HEADER_SIZE_BYTES: Int = 32
     const val MANIFEST_HEADER_SIZE_BYTES: Int = 31
+    const val THUMB_HEADER_SIZE_BYTES: Int = 30
+    const val THUMB_HKDF_INFO: String = "ciphersilo-thumb-v1"
 
     /** 4 MiB plaintext chunk size (`0x00400000`). */
     const val PLAINTEXT_CHUNK_SIZE_BYTES: Int = 4 * 1024 * 1024
@@ -53,6 +58,7 @@ object CryptoConstants {
 
     const val VAULT_METADATA_KEY: String = "vault.json"
     const val BLOBS_PREFIX: String = "blobs/"
+    const val THUMBS_PREFIX: String = "thumbs/"
     const val SNAPSHOTS_PREFIX: String = "manifests/snapshots/"
     const val JOURNALS_PREFIX: String = "manifests/journals/"
     const val DEVICES_PREFIX: String = "devices/"
@@ -115,6 +121,15 @@ object CryptoConstants {
         return "$BLOBS_PREFIX$shard/$blobId.enc"
     }
 
+    /** Builds the opaque object key `thumbs/<shard>/<blobId>.enc` for a 32-char lowercase hex [blobId]. */
+    fun thumbObjectKey(blobId: String): String {
+        require(HEX_ID_REGEX.matches(blobId)) {
+            "blobId must be exactly 32 lowercase hex characters"
+        }
+        val shard = blobId.substring(0, 2)
+        return "$THUMBS_PREFIX$shard/$blobId.enc"
+    }
+
     /** Builds the per-device append-only journal object key. */
     fun journalObjectKey(deviceId: String, sequenceNumber: Long): String {
         require(deviceId.isNotBlank() && !deviceId.contains('/')) { "Invalid deviceId" }
@@ -144,4 +159,7 @@ object CryptoConstants {
 
     fun fileDekAssociatedData(fileId: String, blobId: String): ByteArray =
         "ciphersilo:v1:dek:$fileId:$blobId".encodeToByteArray()
+
+    fun thumbAssociatedData(blobId: String): ByteArray =
+        "ciphersilo:v1:thumb:$blobId".encodeToByteArray()
 }

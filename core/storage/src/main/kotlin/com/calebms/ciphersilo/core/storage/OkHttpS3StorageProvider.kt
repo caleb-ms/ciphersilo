@@ -14,7 +14,10 @@ import com.calebms.ciphersilo.core.model.StorageOpType
 import com.calebms.ciphersilo.core.model.StorageProvider
 import com.calebms.ciphersilo.core.model.UsageLedgerEvent
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -31,6 +34,7 @@ import java.net.UnknownHostException
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 /**
  * OkHttp + pure-Kotlin AWS SigV4 implementation of [StorageProvider].
@@ -170,7 +174,21 @@ class OkHttpS3StorageProvider(
             meta = S3RequestMeta(opType, OperationClass.CLASS_B, sourceTag)
         )
         try {
-            val response = client.newCall(request).execute()
+            val response = client.newCall(request).awaitCancellable()
+            if (range != null && response.code != 206) {
+                response.use { resp ->
+                    if (resp.code == 200 || resp.code == 416) {
+                        return@withContext CipherSiloResult.Failure(
+                            CipherSiloError.NetworkError.HttpFailure(
+                                statusCode = resp.code,
+                                providerCode = "RangeNotSupported",
+                                message = "Server rejected byte-range streaming (HTTP ${resp.code})"
+                            )
+                        )
+                    }
+                    return@withContext mapHttpError(resp, key)
+                }
+            }
             if (!response.isSuccessful) {
                 response.use { return@withContext mapHttpError(it, key) }
             }
@@ -523,6 +541,25 @@ class OkHttpS3StorageProvider(
                 )
         }
         return CipherSiloResult.Failure(error)
+    }
+
+    private suspend fun Call.awaitCancellable(): Response = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { cancel() }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) {
+                    cont.resumeWith(Result.failure(e))
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (!cont.isActive) {
+                    response.close()
+                    return
+                }
+                cont.resume(response)
+            }
+        })
     }
 
     private fun mapIoException(io: IOException): CipherSiloError = when (io) {
