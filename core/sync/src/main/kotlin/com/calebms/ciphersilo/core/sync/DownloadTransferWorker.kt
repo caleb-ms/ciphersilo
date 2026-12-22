@@ -1,12 +1,8 @@
 package com.calebms.ciphersilo.core.sync
 
 import android.app.ForegroundServiceStartNotAllowedException
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.Context
-import android.content.pm.ServiceInfo
 import android.os.Build
-import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
@@ -19,10 +15,16 @@ import kotlinx.coroutines.CancellationException
  */
 object DownloadWorkerRegistry {
     @Volatile
-    var runner: (suspend () -> CipherSiloResult<Int>)? = null
+    var runner: (suspend (onProgress: suspend (DownloadProgressUpdate) -> Unit) -> CipherSiloResult<DownloadDrainReport>)? = null
 
     @Volatile
     var onWorkerStopped: (suspend () -> Unit)? = null
+
+    @Volatile
+    var onPauseAction: (suspend () -> Unit)? = null
+
+    @Volatile
+    var onCancelAction: (suspend () -> Unit)? = null
 }
 
 class DownloadTransferWorker(
@@ -30,63 +32,108 @@ class DownloadTransferWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
-    override suspend fun getForegroundInfo(): ForegroundInfo =
-        createForegroundInfo("Downloading & decrypting files...")
+    private val progressThrottle = NotificationProgressThrottle()
+
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        CipherSiloNotificationHelper.ensureChannels(applicationContext)
+        val notification = CipherSiloNotificationHelper.buildDownloadProgressNotification(
+            context = applicationContext,
+            displayName = "file",
+            bytesTransferred = 0L,
+            totalBytes = 0L,
+            indeterminate = true
+        )
+        return CipherSiloNotificationHelper.toForegroundInfo(NOTIFICATION_ID, notification)
+    }
 
     override suspend fun doWork(): Result {
         val activeRunner = DownloadWorkerRegistry.runner ?: return Result.success()
-        trySetForeground()
+        CipherSiloNotificationHelper.ensureChannels(applicationContext)
+        val initialNotification = CipherSiloNotificationHelper.buildDownloadProgressNotification(
+            context = applicationContext,
+            displayName = "file",
+            bytesTransferred = 0L,
+            totalBytes = 0L,
+            indeterminate = true
+        )
+        val isForeground = trySetForeground(initialNotification)
+        if (!isForeground) {
+            CipherSiloNotificationHelper.notifySafely(applicationContext, NOTIFICATION_ID, initialNotification)
+        }
+
         return try {
-            when (activeRunner()) {
-                is CipherSiloResult.Success -> Result.success()
-                is CipherSiloResult.Failure -> Result.retry()
+            val result = activeRunner { update ->
+                val pct = NotificationPolicy.computePercent(update.bytesTransferred, update.totalBytes)
+                if (progressThrottle.shouldEmit(update.displayName, pct)) {
+                    val notification = CipherSiloNotificationHelper.buildDownloadProgressNotification(
+                        context = applicationContext,
+                        displayName = update.displayName,
+                        bytesTransferred = update.bytesTransferred,
+                        totalBytes = update.totalBytes,
+                        indeterminate = update.indeterminate
+                    )
+                    CipherSiloNotificationHelper.notifySafely(applicationContext, NOTIFICATION_ID, notification)
+                }
+            }
+
+            when (result) {
+                is CipherSiloResult.Success -> {
+                    val report = result.value
+                    if (report.completedCount > 0) {
+                        CipherSiloNotificationHelper.notifyDownloadComplete(
+                            context = applicationContext,
+                            completedCount = report.completedCount,
+                            lastDisplayName = report.lastDisplayName,
+                            lastMimeType = report.lastMimeType,
+                            lastExportedUri = report.lastExportedUri
+                        )
+                    }
+                    if (report.failedCount > 0) {
+                        CipherSiloNotificationHelper.notifyDownloadFailed(
+                            context = applicationContext,
+                            failedCount = report.failedCount,
+                            lastError = report.lastError
+                        )
+                    }
+                    Result.success()
+                }
+                is CipherSiloResult.Failure -> {
+                    CipherSiloNotificationHelper.notifyDownloadFailed(
+                        context = applicationContext,
+                        failedCount = 1,
+                        lastError = result.error.message
+                    )
+                    Result.retry()
+                }
             }
         } catch (cancel: CancellationException) {
             throw cancel
         } finally {
+            CipherSiloNotificationHelper.cancelSafely(applicationContext, NOTIFICATION_ID)
             runCatching { DownloadWorkerRegistry.onWorkerStopped?.invoke() }
         }
     }
 
-    private suspend fun trySetForeground() {
-        try {
-            setForeground(getForegroundInfo())
+    private suspend fun trySetForeground(notification: android.app.Notification): Boolean {
+        return try {
+            setForeground(CipherSiloNotificationHelper.toForegroundInfo(NOTIFICATION_ID, notification))
+            true
         } catch (_: SecurityException) {
+            false
         } catch (_: IllegalArgumentException) {
+            false
         } catch (_: IllegalStateException) {
+            false
         } catch (t: Throwable) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && t is ForegroundServiceStartNotAllowedException) {
-                return
+                return false
             }
             if (t is CancellationException) throw t
-        }
-    }
-
-    private fun createForegroundInfo(text: String): ForegroundInfo {
-        val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                AutoBackupWorker.CHANNEL_ID,
-                "CipherSilo Sync",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            manager.createNotificationChannel(channel)
-        }
-        val notification = NotificationCompat.Builder(applicationContext, AutoBackupWorker.CHANNEL_ID)
-            .setContentTitle("CipherSilo Downloads")
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setOngoing(true)
-            .build()
-
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ForegroundInfo(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            ForegroundInfo(NOTIFICATION_ID, notification)
+            false
         }
     }
 
     companion object {
-        const val NOTIFICATION_ID = 41002
+        const val NOTIFICATION_ID = CipherSiloNotificationHelper.DOWNLOAD_PROGRESS_ID
     }
 }

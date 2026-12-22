@@ -220,12 +220,12 @@ class DefaultVaultRepository(
         )
     }
 
-    override suspend fun deleteFolder(folderId: String): CipherSiloResult<Unit> {
-        val mk = requireMasterKey() ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+    override suspend fun deleteFolder(folderId: String): CipherSiloResult<Unit> = withContext(Dispatchers.IO) {
+        val mk = requireMasterKey() ?: return@withContext CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
         val target = localStore.getFolderById(folderId)
-            ?: return CipherSiloResult.Failure(CipherSiloError.VaultError.FolderNotFound(folderId))
+            ?: return@withContext CipherSiloResult.Failure(CipherSiloError.VaultError.FolderNotFound(folderId))
         if (target.isMainRoot) {
-            return CipherSiloResult.Failure(CipherSiloError.VaultError.CannotDeleteMainRoot)
+            return@withContext CipherSiloResult.Failure(CipherSiloError.VaultError.CannotDeleteMainRoot)
         }
 
         val (subtreeFolders, subtreeFiles) = collectSubtree(folderId)
@@ -243,10 +243,10 @@ class DefaultVaultRepository(
 
         when (val flush = journalEngine.flushPendingJournal(mk)) {
             is CipherSiloResult.Success -> Unit
-            is CipherSiloResult.Failure -> return flush
+            is CipherSiloResult.Failure -> return@withContext flush
         }
 
-        return deleteUnreferencedBlobs(candidateBlobIds)
+        deleteUnreferencedBlobs(candidateBlobIds)
     }
 
     override suspend fun moveFiles(fileIds: List<String>, targetFolderId: String): CipherSiloResult<Unit> =
@@ -307,8 +307,8 @@ class DefaultVaultRepository(
         return CipherSiloResult.Success(Unit)
     }
 
-    override suspend fun deleteFiles(fileIds: List<String>): CipherSiloResult<Unit> {
-        val mk = requireMasterKey() ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+    override suspend fun deleteFiles(fileIds: List<String>): CipherSiloResult<Unit> = withContext(Dispatchers.IO) {
+        val mk = requireMasterKey() ?: return@withContext CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
         val now = clockEpochMs()
         val candidateBlobIds = mutableSetOf<String>()
         for (fileId in fileIds) {
@@ -319,9 +319,9 @@ class DefaultVaultRepository(
         }
         when (val flush = journalEngine.flushPendingJournal(mk)) {
             is CipherSiloResult.Success -> Unit
-            is CipherSiloResult.Failure -> return flush
+            is CipherSiloResult.Failure -> return@withContext flush
         }
-        return deleteUnreferencedBlobs(candidateBlobIds)
+        deleteUnreferencedBlobs(candidateBlobIds)
     }
 
     /** Opens a zero-disk random-access encrypted video stream reader for [file]. */
@@ -449,22 +449,22 @@ class DefaultVaultRepository(
         destination: OutputStream,
         onBytesDecrypted: (Long) -> Unit = {},
         isCancelled: () -> Boolean = { false }
-    ): CipherSiloResult<Long> {
-        val mk = requireMasterKey() ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+    ): CipherSiloResult<Long> = withContext(Dispatchers.IO) {
+        val mk = requireMasterKey() ?: return@withContext CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
         val file = localStore.getFileRecordById(fileId)?.file
-            ?: return CipherSiloResult.Failure(CipherSiloError.VaultError.FileNotFound(fileId))
+            ?: return@withContext CipherSiloResult.Failure(CipherSiloError.VaultError.FileNotFound(fileId))
         if (file.isDeleted) {
-            return CipherSiloResult.Failure(CipherSiloError.VaultError.FileNotFound(fileId))
+            return@withContext CipherSiloResult.Failure(CipherSiloError.VaultError.FileNotFound(fileId))
         }
 
         val dek = when (val unwrapped = crypto.unwrapFileDek(mk, file.fileId, file.blobId, file.encryptedDekBase64)) {
             is CipherSiloResult.Success -> unwrapped.value
-            is CipherSiloResult.Failure -> return unwrapped
+            is CipherSiloResult.Failure -> return@withContext unwrapped
         }
-        return dek.use { fileDek ->
+        dek.use { fileDek ->
             val stream = when (val get = storage.getObject(CryptoConstants.blobObjectKey(file.blobId))) {
                 is CipherSiloResult.Success -> get.value
-                is CipherSiloResult.Failure -> return get
+                is CipherSiloResult.Failure -> return@use get
             }
             val countingOut = ProgressCancelableOutputStream(destination, onBytesDecrypted, isCancelled)
             stream.use { input ->
@@ -478,18 +478,22 @@ class DefaultVaultRepository(
     }
 
     /** Rotates vault passphrase by re-wrapping MK in `vault.json` only (zero blob re-encryption). */
-    suspend fun rotatePassphrase(newPassphrase: CharArray): CipherSiloResult<Unit> {
-        val mk = requireMasterKey() ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+    suspend fun rotatePassphrase(newPassphrase: CharArray): CipherSiloResult<Unit> = withContext(Dispatchers.IO) {
+        val mk = requireMasterKey() ?: return@withContext CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
         val existingJson = when (val get = storage.getObject(CryptoConstants.VAULT_METADATA_KEY)) {
             is CipherSiloResult.Success -> get.value.use { it.readBytes().toString(StandardCharsets.UTF_8) }
-            is CipherSiloResult.Failure -> return get
+            is CipherSiloResult.Failure -> return@withContext get
         }
-        val rotatedJson = when (val rot = crypto.rotatePassphrase(existingJson, mk, newPassphrase)) {
+        val rotatedJson = when (
+            val rot = withContext(Dispatchers.Default) {
+                crypto.rotatePassphrase(existingJson, mk, newPassphrase)
+            }
+        ) {
             is CipherSiloResult.Success -> rot.value
-            is CipherSiloResult.Failure -> return rot
+            is CipherSiloResult.Failure -> return@withContext rot
         }
         val bytes = rotatedJson.toByteArray(StandardCharsets.UTF_8)
-        return when (val put = storage.putObject(
+        when (val put = storage.putObject(
             key = CryptoConstants.VAULT_METADATA_KEY,
             contentLength = bytes.size.toLong(),
             contentType = "application/json"
@@ -653,9 +657,9 @@ class DefaultVaultRepository(
         return CipherSiloResult.Success(Unit)
     }
 
-    override suspend fun rebuildLocalIndexFromBucket(): CipherSiloResult<Unit> {
-        val mk = requireMasterKey() ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
-        return when (val res = journalEngine.rebuildLocalIndexFromBucket(mk)) {
+    override suspend fun rebuildLocalIndexFromBucket(): CipherSiloResult<Unit> = withContext(Dispatchers.IO) {
+        val mk = requireMasterKey() ?: return@withContext CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+        when (val res = journalEngine.rebuildLocalIndexFromBucket(mk)) {
             is CipherSiloResult.Success -> CipherSiloResult.Success(Unit)
             is CipherSiloResult.Failure -> res
         }
@@ -720,8 +724,8 @@ class DefaultVaultRepository(
         }
     }
 
-    private suspend fun bestEffortFlushJournal() {
-        val mk = masterKeyProvider() ?: return
+    private suspend fun bestEffortFlushJournal() = withContext(Dispatchers.IO) {
+        val mk = masterKeyProvider() ?: return@withContext
         runCatching { journalEngine.flushPendingJournal(mk) }
     }
 

@@ -53,6 +53,12 @@ sealed class CipherSiloError(
             override val cause: Throwable? = null
         ) : NetworkError(message, cause)
 
+        data class TlsHandshakeFailure(
+            override val message: String = "TLS handshake failed",
+            override val cause: Throwable? = null,
+            override val diagnosticCode: String? = "SSLHandshakeException"
+        ) : NetworkError(message, cause, diagnosticCode)
+
         data class ConstraintNotMet(override val message: String) : NetworkError(message)
 
         data class HttpFailure(

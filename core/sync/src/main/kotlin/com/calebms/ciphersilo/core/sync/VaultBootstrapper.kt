@@ -15,6 +15,9 @@ import com.calebms.ciphersilo.core.model.StorageProvider
 import com.calebms.ciphersilo.core.model.SyncPreferences
 import com.calebms.ciphersilo.core.model.VaultEnvelopeSummary
 import com.calebms.ciphersilo.core.model.VaultFolder
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets
 import java.util.UUID
@@ -45,26 +48,28 @@ class VaultBootstrapper(
     private val localStore: VaultLocalStore,
     private val secretStore: EncryptedPreferenceStore,
     private val appVersion: String = "0.1.0",
-    private val clockEpochMs: () -> Long = System::currentTimeMillis
+    private val clockEpochMs: () -> Long = System::currentTimeMillis,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) {
 
-    suspend fun probeBucket(): CipherSiloResult<ConnectionProbeResult> {
+    suspend fun probeBucket(): CipherSiloResult<ConnectionProbeResult> = withContext(ioDispatcher) {
         val probe = when (val result = storage.probeBucket()) {
             is CipherSiloResult.Success -> result.value
-            is CipherSiloResult.Failure -> return result
+            is CipherSiloResult.Failure -> return@withContext result
         }
         if (!probe.existingVaultDetected) {
-            return CipherSiloResult.Success(probe)
+            return@withContext CipherSiloResult.Success(probe)
         }
         val vaultJson = when (val fetched = downloadVaultJson()) {
             is CipherSiloResult.Success -> fetched.value
-            is CipherSiloResult.Failure -> return fetched
+            is CipherSiloResult.Failure -> return@withContext fetched
         }
         val summary = when (val parsed = crypto.parseVaultSummary(vaultJson)) {
             is CipherSiloResult.Success -> parsed.value
-            is CipherSiloResult.Failure -> return parsed
+            is CipherSiloResult.Failure -> return@withContext parsed
         }
-        return CipherSiloResult.Success(probe.copy(vaultEnvelopeSummary = summary))
+        CipherSiloResult.Success(probe.copy(vaultEnvelopeSummary = summary))
     }
 
     suspend fun initializeNewVault(
@@ -73,20 +78,24 @@ class VaultBootstrapper(
         deviceFriendlyName: String,
         initialBackupRules: List<BackupRule>,
         syncPreferences: SyncPreferences
-    ): CipherSiloResult<VaultInitOutcome> {
+    ): CipherSiloResult<VaultInitOutcome> = withContext(ioDispatcher) {
         // Hard safety guard: never overwrite an existing vault.json.
         when (val existingHead = storage.headObject(CryptoConstants.VAULT_METADATA_KEY)) {
-            is CipherSiloResult.Failure -> return existingHead
+            is CipherSiloResult.Failure -> return@withContext existingHead
             is CipherSiloResult.Success -> if (existingHead.value != null) {
-                return CipherSiloResult.Failure(CipherSiloError.VaultError.AlreadyExists)
+                return@withContext CipherSiloResult.Failure(CipherSiloError.VaultError.AlreadyExists)
             }
         }
 
         val now = clockEpochMs()
         val vaultId = UUID.randomUUID().toString()
-        val init = when (val created = crypto.createVaultEnvelope(vaultId, passphrase, now)) {
+        val init = when (
+            val created = withContext(defaultDispatcher) {
+                crypto.createVaultEnvelope(vaultId, passphrase, now)
+            }
+        ) {
             is CipherSiloResult.Success -> created.value
-            is CipherSiloResult.Failure -> return created
+            is CipherSiloResult.Failure -> return@withContext created
         }
 
         val vaultBytes = init.vaultJsonUtf8.toByteArray(StandardCharsets.UTF_8)
@@ -98,7 +107,7 @@ class VaultBootstrapper(
             is CipherSiloResult.Success -> Unit
             is CipherSiloResult.Failure -> {
                 init.masterKey.close()
-                return put
+                return@withContext put
             }
         }
 
@@ -108,7 +117,8 @@ class VaultBootstrapper(
             crypto = crypto,
             localStore = localStore,
             localDeviceId = deviceId,
-            clockEpochMs = clockEpochMs
+            clockEpochMs = clockEpochMs,
+            ioDispatcher = ioDispatcher
         )
         val mainRoot = VaultFolder(
             folderId = MAIN_ROOT_FOLDER_ID,
@@ -126,7 +136,7 @@ class VaultBootstrapper(
             is CipherSiloResult.Success -> Unit
             is CipherSiloResult.Failure -> {
                 init.masterKey.close()
-                return flushed
+                return@withContext flushed
             }
         }
 
@@ -140,7 +150,7 @@ class VaultBootstrapper(
             is CipherSiloResult.Success -> Unit
             is CipherSiloResult.Failure -> {
                 init.masterKey.close()
-                return pub
+                return@withContext pub
             }
         }
 
@@ -151,7 +161,7 @@ class VaultBootstrapper(
         secretStore.saveSyncPreferences(syncPreferences)
         secretStore.saveCachedMasterKey(init.masterKey)
 
-        return CipherSiloResult.Success(
+        CipherSiloResult.Success(
             VaultInitOutcome(
                 summary = init.summary,
                 masterKey = init.masterKey,
@@ -188,18 +198,22 @@ class VaultBootstrapper(
         deviceFriendlyName: String,
         rebuildLocalIndex: Boolean,
         unwrap: (String) -> CipherSiloResult<MasterKey>
-    ): CipherSiloResult<VaultUnlockOutcome> {
+    ): CipherSiloResult<VaultUnlockOutcome> = withContext(ioDispatcher) {
         val vaultJson = when (val fetched = downloadVaultJson()) {
             is CipherSiloResult.Success -> fetched.value
-            is CipherSiloResult.Failure -> return fetched
+            is CipherSiloResult.Failure -> return@withContext fetched
         }
         val summary = when (val parsed = crypto.parseVaultSummary(vaultJson)) {
             is CipherSiloResult.Success -> parsed.value
-            is CipherSiloResult.Failure -> return parsed
+            is CipherSiloResult.Failure -> return@withContext parsed
         }
-        val masterKey = when (val unwrapped = unwrap(vaultJson)) {
+        val masterKey = when (
+            val unwrapped = withContext(defaultDispatcher) {
+                unwrap(vaultJson)
+            }
+        ) {
             is CipherSiloResult.Success -> unwrapped.value
-            is CipherSiloResult.Failure -> return unwrapped
+            is CipherSiloResult.Failure -> return@withContext unwrapped
         }
 
         val deviceId = secretStore.getOrCreateDeviceId()
@@ -208,7 +222,8 @@ class VaultBootstrapper(
             crypto = crypto,
             localStore = localStore,
             localDeviceId = deviceId,
-            clockEpochMs = clockEpochMs
+            clockEpochMs = clockEpochMs,
+            ioDispatcher = ioDispatcher
         )
         val pullSummary = when (
             val pulled = if (rebuildLocalIndex) {
@@ -221,7 +236,7 @@ class VaultBootstrapper(
             is CipherSiloResult.Success -> pulled.value
             is CipherSiloResult.Failure -> {
                 masterKey.close()
-                return pulled
+                return@withContext pulled
             }
         }
 
@@ -251,14 +266,14 @@ class VaultBootstrapper(
             is CipherSiloResult.Success -> Unit
             is CipherSiloResult.Failure -> {
                 masterKey.close()
-                return pub
+                return@withContext pub
             }
         }
 
         secretStore.saveBucketConfig(config)
         secretStore.saveCachedMasterKey(masterKey)
 
-        return CipherSiloResult.Success(
+        CipherSiloResult.Success(
             VaultUnlockOutcome(
                 summary = summary,
                 masterKey = masterKey,
@@ -267,11 +282,11 @@ class VaultBootstrapper(
         )
     }
 
-    private suspend fun downloadVaultJson(): CipherSiloResult<String> {
-        return when (val head = storage.headObject(CryptoConstants.VAULT_METADATA_KEY)) {
-            is CipherSiloResult.Failure -> return head
+    private suspend fun downloadVaultJson(): CipherSiloResult<String> = withContext(ioDispatcher) {
+        when (val head = storage.headObject(CryptoConstants.VAULT_METADATA_KEY)) {
+            is CipherSiloResult.Failure -> head
             is CipherSiloResult.Success -> if (head.value == null) {
-                return CipherSiloResult.Failure(CipherSiloError.VaultError.NotFound)
+                CipherSiloResult.Failure(CipherSiloError.VaultError.NotFound)
             } else {
                 when (val get = storage.getObject(CryptoConstants.VAULT_METADATA_KEY)) {
                     is CipherSiloResult.Success -> CipherSiloResult.Success(
