@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Limitations &amp; Disclaimer — CipherSilo</title>
+  <meta name="description" content="Honest overview of what CipherSilo protects, metadata limitations, provider terms, recovery responsibility, and security audit status." />
+  <meta property="og:title" content="Limitations &amp; Disclaimer — CipherSilo" />
+  <meta property="og:url" content="https://ciphersilo.calebms.com/disclaimer/" />
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
+  <link rel="stylesheet" href="/styles.css" />
+  <script defer src="/site.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="nav-shell">
+      <a class="brand" href="/">
+        <img src="/assets/favicon.svg" alt="" width="28" height="28" />
+        <span>CipherSilo</span>
+      </a>
+      <nav class="nav-links" id="nav-links" aria-label="Primary">
+        <a href="/#features">Features</a>
+        <a href="/#how-it-works">How It Works</a>
+        <a href="/#pricing">Pricing</a>
+        <a href="/setup/">Setup Guides</a>
+        <a href="/disclaimer/" aria-current="page">Disclaimer</a>
+        <a href="/privacy/">Privacy</a>
+        <a href="https://github.com/caleb-ms/ciphersilo">GitHub</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle theme">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"></path>
+          </svg>
+        </button>
+        <button class="icon-btn menu-btn" id="menu-toggle" type="button" aria-label="Toggle menu" aria-expanded="false" aria-controls="nav-links">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="page-hero">
+      <span class="eyebrow">Honest Security Disclosure</span>
+      <h1>Limitations &amp; Disclaimer</h1>
+      <p class="subtitle">
+        Zero-knowledge encryption is powerful, but it is not magic. Read these clear facts about
+        what CipherSilo protects, what remains visible, and what responsibilities stay with you.
+      </p>
+    </div>
+
+    <div class="stack">
+      <div class="grid-2">
+        <section class="card">
+          <h2>What Encryption Protects</h2>
+          <ul>
+            <li><strong>File contents:</strong> Photos, videos, PDFs, and arbitrary files encrypted locally in <code>4 MiB</code> XChaCha20-Poly1305 chunks.</li>
+            <li><strong>Filenames &amp; extensions:</strong> Stored exclusively inside encrypted manifests and journals (<code>CSM1</code>).</li>
+            <li><strong>Folder names &amp; structure:</strong> Bucket keys never mirror your local folders or hierarchy.</li>
+            <li><strong>Thumbnails:</strong> Encrypted under independent HKDF-derived sub-keys (<code>CST1</code>) before upload.</li>
+            <li><strong>Integrity:</strong> Poly1305 authentication tags detect tampering, truncation, chunk reordering, or cross-key swapping.</li>
+          </ul>
+        </section>
+
+        <section class="card callout-warn">
+          <h2>What Your Storage Provider Can Still See</h2>
+          <ul>
+            <li><strong>Bucket name &amp; total storage size</strong> consumed on your account.</li>
+            <li><strong>Opaque object counts &amp; sizes:</strong> Individual blob sizes (plaintext size plus small framing overhead).</li>
+            <li><strong>Opaque shard &amp; blob IDs:</strong> Keys such as <code>blobs/&lt;shard&gt;/&lt;blobId&gt;.enc</code> and <code>thumbs/&lt;shard&gt;/&lt;blobId&gt;.enc</code>.</li>
+            <li><strong>Timestamps &amp; request patterns:</strong> When uploads/downloads occur and how frequently your device syncs.</li>
+            <li><strong>Network metadata:</strong> Your device's IP address and connection timing.</li>
+          </ul>
+        </section>
+      </div>
+
+      <section class="card callout-danger">
+        <h2>No Password Recovery Backdoor</h2>
+        <p>
+          Because CipherSilo is strictly zero-knowledge with <strong>zero developer servers</strong>,
+          we never receive, store, or can reset your keys.
+          <strong>If you lose both your Vault Passphrase and your 24-word BIP39 Recovery Key,
+          your encrypted data cannot be recovered by anyone—including the developer.</strong>
+        </p>
+        <p>
+          Store your 24-word recovery phrase offline (e.g., on paper in a safe place) and separate
+          from the password manager that saves your Vault Passphrase.
+        </p>
+      </section>
+
+      <section class="card">
+        <h2>Provider Terms &amp; Bucket Deletion Risk</h2>
+        <p>
+          CipherSilo does not own or control your cloud storage account. Providers (Backblaze,
+          Cloudflare, AWS, or self-hosted operators) may suspend, rate-limit, or delete buckets
+          under their own Terms of Service, billing failures, payment card expirations, or
+          account inactivity policies.
+        </p>
+        <p>
+          <strong>Always follow the 3-2-1 backup rule:</strong> keep at least 3 copies of
+          irreplaceable data across 2 different storage media, with 1 copy off-site.
+        </p>
+      </section>
+
+      <section class="card">
+        <h2>Not a Third-Party Audited Product Yet</h2>
+        <p>
+          CipherSilo relies on well-established, widely audited cryptographic primitives
+          (<strong>Libsodium / XChaCha20-Poly1305</strong>, <strong>Argon2id</strong>,
+          <strong>HKDF-SHA256</strong>, and <strong>BLAKE3</strong>). However, the CipherSilo
+          application codebase itself has <strong>not yet undergone a formal independent
+          third-party security audit</strong>.
+        </p>
+        <p>
+          The software is open source and provided <strong>&ldquo;AS IS&rdquo;</strong>, without
+          warranty of any kind, under the terms of the
+          <a href="https://github.com/caleb-ms/ciphersilo/blob/main/LICENSE">MIT License</a>.
+        </p>
+      </section>
+
+      <section class="card">
+        <h2>On-Device Usage Tracking</h2>
+        <p>
+          Storage size, Class A/B request counts, and upload/download bandwidth metrics displayed on
+          the CipherSilo Dashboard are estimated locally on each device from requests issued by the app.
+          Because other devices, bucket lifecycle rules, rounding rules, and failed retries may differ,
+          <strong>your storage provider's official invoice is always the source of truth</strong> for billing.
+        </p>
+      </section>
+
+      <p class="fine-print">
+        Questions or responsible security disclosures? Open an issue or contact
+        <strong>Caleb MS Group (@caleb-ms)</strong> via
+        <a href="https://github.com/caleb-ms/ciphersilo">github.com/caleb-ms/ciphersilo</a>.
+      </p>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div>
+        <strong>CipherSilo</strong> &bull; MIT License &bull;
+        Built by <a href="https://github.com/caleb-ms">Caleb MS Group (@caleb-ms)</a>
+      </div>
+      <div class="footer-links">
+        <a href="/setup/">Setup Guides</a>
+        <a href="/crypto/">Crypto Spec</a>
+        <a href="/disclaimer/">Disclaimer</a>
+        <a href="/privacy/">Privacy Policy</a>
+        <a href="https://github.com/caleb-ms/ciphersilo">GitHub</a>
+        <a href="https://github.com/caleb-ms/ciphersilo/issues">Issues</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

@@ -4,76 +4,177 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Provider Setup Guides — CipherSilo</title>
-  <meta name="description" content="Configure Cloudflare R2, AWS S3, Backblaze B2, or MinIO for CipherSilo." />
+  <meta name="description" content="Step-by-step guides to connect Backblaze B2, Cloudflare R2, AWS S3, or MinIO to CipherSilo." />
+  <meta property="og:title" content="Provider Setup Guides — CipherSilo" />
+  <meta property="og:url" content="https://ciphersilo.calebms.com/setup/" />
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
   <link rel="stylesheet" href="/styles.css" />
+  <script defer src="/site.js"></script>
 </head>
 <body>
-  <header>
-    <nav>
-      <a class="brand" href="/">CipherSilo</a>
-      <a href="/setup/">Setup</a>
-      <a href="/crypto/">Crypto Spec</a>
-      <a href="/privacy/">Privacy</a>
-      <a href="https://github.com/caleb-ms/ciphersilo">GitHub</a>
-    </nav>
+  <header class="site-header">
+    <div class="nav-shell">
+      <a class="brand" href="/">
+        <img src="/assets/favicon.svg" alt="" width="28" height="28" />
+        <span>CipherSilo</span>
+      </a>
+      <nav class="nav-links" id="nav-links" aria-label="Primary">
+        <a href="/#features">Features</a>
+        <a href="/#how-it-works">How It Works</a>
+        <a href="/#pricing">Pricing</a>
+        <a href="/setup/" aria-current="page">Setup Guides</a>
+        <a href="/disclaimer/">Disclaimer</a>
+        <a href="/privacy/">Privacy</a>
+        <a href="https://github.com/caleb-ms/ciphersilo">GitHub</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle theme">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"></path>
+          </svg>
+        </button>
+        <button class="icon-btn menu-btn" id="menu-toggle" type="button" aria-label="Toggle menu" aria-expanded="false" aria-controls="nav-links">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
   </header>
 
   <main>
-    <h1>Bucket Setup Guides</h1>
-    <p class="subtitle">Always create a <strong>private</strong> bucket with <strong>bucket-scoped</strong> API keys.</p>
-
-    <section class="card callout">
-      <h2>Universal S3 Compatibility</h2>
-      <p>
-        CipherSilo is engineered to work cleanly across Cloudflare R2, AWS S3, Backblaze B2, and MinIO:
-        its lock-free journal sync sends <strong>zero conditional writes</strong> (<code>If-Match</code> /
-        <code>If-None-Match</code>), and ranged reads keep HTTP <code>Range</code> unsigned in SigV4.
+    <div class="page-hero">
+      <span class="eyebrow">Step-by-Step Guides</span>
+      <h1>Provider Setup Guides</h1>
+      <p class="subtitle">
+        Always create a <strong>private</strong> bucket with <strong>bucket-scoped read/write keys</strong>.
+        Never use a root/master account key.
       </p>
-    </section>
+    </div>
 
-    <section class="card">
-      <h2>Cloudflare R2</h2>
-      <ol>
-        <li>Create a private R2 bucket in the Cloudflare dashboard.</li>
-        <li>Create an R2 API token scoped to <em>Object Read &amp; Write</em> on that single bucket.</li>
-        <li>Use endpoint <code>https://&lt;accountId&gt;.r2.cloudflarestorage.com</code>, region <code>auto</code>, path-style addressing.</li>
-      </ol>
-    </section>
+    <div class="stack">
+      <section class="card callout">
+        <h2>Universal S3 Compatibility</h2>
+        <p>
+          CipherSilo uses lock-free per-device journals with <strong>zero conditional writes</strong>
+          (no <code>If-Match</code> / <code>If-None-Match</code> headers), leaves HTTP <code>Range</code>
+          unsigned in SigV4, and sends <code>Accept-Encoding: identity</code> on ranged reads.
+        </p>
+      </section>
 
-    <section class="card">
-      <h2>AWS S3</h2>
-      <ol>
-        <li>Create a private S3 bucket with Block Public Access enabled.</li>
-        <li>Attach a least-privilege IAM policy scoped only to your bucket ARN and <code>/*</code> objects.</li>
-        <li>Select the bucket region and virtual-hosted addressing.</li>
-      </ol>
-    </section>
+      <section class="card" id="b2">
+        <div class="provider-top">
+          <h2>1. Backblaze B2</h2>
+          <span class="badge badge-verified">&#10003; Verified Live (Android 16)</span>
+        </div>
+        <ol>
+          <li>Sign in to Backblaze and create a <strong>Private</strong> B2 bucket.</li>
+          <li>On the bucket card, copy the <strong>S3 Endpoint</strong> (for example <code>https://s3.eu-central-003.backblazeb2.com</code>). CipherSilo auto-detects the region from this URL.</li>
+          <li>Open <strong>Application Keys &rarr; Add a New Application Key</strong>:
+            <ul>
+              <li>Restrict access to <strong>only that single bucket</strong>.</li>
+              <li>Type of Access: <strong>Read and Write</strong>.</li>
+            </ul>
+          </li>
+          <li>Copy <code>keyID</code> (starts with <code>003…</code> or <code>005…</code> — ignore <em>keyName</em>) and <code>applicationKey</code> (shown once).</li>
+          <li>In CipherSilo onboarding, choose <strong>Backblaze B2</strong>, paste Endpoint, Bucket Name, <code>keyID</code>, and <code>applicationKey</code>, then tap <strong>Test Connection</strong>.</li>
+        </ol>
+      </section>
 
-    <section class="card">
-      <h2>Backblaze B2</h2>
-      <ol>
-        <li>Create a private B2 bucket and note its S3 endpoint (<code>https://s3.&lt;region&gt;.backblazeb2.com</code>).</li>
-        <li>Create an Application Key restricted to that bucket.</li>
-        <li>CipherSilo's lock-free journal sync uses zero conditional writes for full B2 compatibility.</li>
-      </ol>
-    </section>
+      <section class="card" id="r2">
+        <div class="provider-top">
+          <h2>2. Cloudflare R2</h2>
+          <span class="badge badge-verified">&#10003; Verified Live (Android 16)</span>
+        </div>
+        <ol>
+          <li>In the Cloudflare dashboard, open <strong>R2 Object Storage</strong> and create a private bucket (lowercase name).</li>
+          <li>From the R2 Overview right sidebar, copy your <strong>32-character hex Account ID</strong>.</li>
+          <li>Click <strong>Manage R2 API Tokens &rarr; Create API Token</strong>:
+            <ul>
+              <li>Permissions: <strong>Object Read &amp; Write</strong>.</li>
+              <li>Specify bucket(s): select <strong>only your backup bucket</strong>.</li>
+            </ul>
+          </li>
+          <li>Copy the S3-compatible <strong>Access Key ID</strong> and <strong>Secret Access Key</strong> — <em>not</em> the Cloudflare REST API Token value at the top.</li>
+          <li>In CipherSilo, select <strong>Cloudflare R2</strong>, paste your Account ID (region stays locked to <code>auto</code>), Bucket Name, Access Key ID, and Secret Access Key.</li>
+        </ol>
+        <p class="fine-print">
+          <strong>EU jurisdiction bucket?</strong> Toggle <em>Custom endpoint override</em> in onboarding and use
+          <code>https://&lt;accountId&gt;.eu.r2.cloudflarestorage.com</code>.
+        </p>
+      </section>
 
-    <section class="card">
-      <h2>Custom S3 / MinIO</h2>
-      <ol>
-        <li>Enter your HTTPS (or local <code>http://127.0.0.1:9000</code> test) endpoint URL.</li>
-        <li>Set region (default <code>us-east-1</code>) and toggle Path-style or Virtual-hosted addressing as needed.</li>
-      </ol>
-    </section>
+      <section class="card" id="s3">
+        <div class="provider-top">
+          <h2>3. AWS S3</h2>
+          <span class="badge badge-pending">Supported · Live test pending</span>
+        </div>
+        <ol>
+          <li>Create a private S3 bucket with <strong>Block all public access</strong> enabled and note its AWS region (e.g., <code>us-east-1</code> or <code>eu-west-1</code>).</li>
+          <li>In IAM, create a dedicated user with programmatic access keys and attach this minimal policy (replace <code>YOUR_BUCKET_NAME</code>):</li>
+        </ol>
+        <pre><code>{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket", "s3:GetBucketLocation"],
+      "Resource": "arn:aws:s3:::YOUR_BUCKET_NAME"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:ListMultipartUploadParts"
+      ],
+      "Resource": "arn:aws:s3:::YOUR_BUCKET_NAME/*"
+    }
+  ]
+}</code></pre>
+        <ol start="3">
+          <li>In CipherSilo, select <strong>AWS S3</strong>, pick the exact region (virtual-hosted endpoint auto-fills), enter Bucket Name, Access Key ID, and Secret Access Key, then test the connection.</li>
+        </ol>
+      </section>
 
-    <p>
-      Next: review the <a href="/crypto/">cryptographic spec</a> or grab the latest APK from
-      <a href="https://github.com/caleb-ms/ciphersilo/releases">GitHub Releases</a>.
-    </p>
+      <section class="card" id="minio">
+        <div class="provider-top">
+          <h2>4. Custom S3 / MinIO</h2>
+          <span class="badge badge-neutral">Self-Hosted Compatible</span>
+        </div>
+        <ol>
+          <li>Deploy MinIO (or any S3-compatible service) behind HTTPS (or <code>http://127.0.0.1:9000</code> for local testing).</li>
+          <li>Create a private bucket and a bucket-scoped access/secret key pair.</li>
+          <li>In CipherSilo, select <strong>Custom S3 / MinIO</strong>, enter your Endpoint URL, Bucket Name, Region (default <code>us-east-1</code>), and pick <strong>Path-style</strong> (typical for MinIO) or <strong>Virtual-hosted</strong> addressing.</li>
+        </ol>
+      </section>
+
+      <p>
+        Next: inspect the <a href="/crypto/">cryptographic specification</a>, review the
+        <a href="/disclaimer/">limitations &amp; disclaimer</a>, or grab the latest APK from
+        <a href="https://github.com/caleb-ms/ciphersilo/releases/latest">GitHub Releases</a>.
+      </p>
+    </div>
   </main>
 
-  <footer>
-    <p>CipherSilo &bull; Provider Setup &bull; ciphersilo.calebms.com/setup</p>
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div>
+        <strong>CipherSilo</strong> &bull; MIT License &bull;
+        Built by <a href="https://github.com/caleb-ms">Caleb MS Group (@caleb-ms)</a>
+      </div>
+      <div class="footer-links">
+        <a href="/setup/">Setup Guides</a>
+        <a href="/crypto/">Crypto Spec</a>
+        <a href="/disclaimer/">Disclaimer</a>
+        <a href="/privacy/">Privacy Policy</a>
+        <a href="https://github.com/caleb-ms/ciphersilo">GitHub</a>
+        <a href="https://github.com/caleb-ms/ciphersilo/issues">Issues</a>
+      </div>
+    </div>
   </footer>
 </body>
 </html>

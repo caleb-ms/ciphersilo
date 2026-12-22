@@ -327,7 +327,7 @@ fun SettingsScreen(
                 }
             }
             Text(
-                text = "Active Transfers (silent progress) and Backup & Download Alerts.",
+                text = "Active Transfers (progress in shade) and Backup & Download Alerts. Tap Manage Notification Settings → Active Transfers to customize sound or visibility.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

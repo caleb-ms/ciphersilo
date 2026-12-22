@@ -83,4 +83,13 @@ class NotificationPolicyTest {
         assertEquals("4.0 MiB", NotificationPolicy.formatBytes(4L * 1024L * 1024L))
         assertEquals("2.0 GiB", NotificationPolicy.formatBytes(2L * 1024L * 1024L * 1024L))
     }
+
+    @Test
+    fun activeChannelUsesV2IdDistinctFromLegacyChannels() {
+        assertEquals("ciphersilo_active_transfers_v2", CipherSiloNotificationHelper.CHANNEL_ACTIVE_TRANSFERS)
+        assertTrue(CipherSiloNotificationHelper.LEGACY_SYNC_CHANNEL_ID != CipherSiloNotificationHelper.CHANNEL_ACTIVE_TRANSFERS)
+        assertTrue(CipherSiloNotificationHelper.LEGACY_ACTIVE_CHANNEL_ID != CipherSiloNotificationHelper.CHANNEL_ACTIVE_TRANSFERS)
+        assertTrue(CipherSiloNotificationHelper.LEGACY_SYNC_CHANNEL_ID != CipherSiloNotificationHelper.CHANNEL_TRANSFER_ALERTS)
+        assertTrue(CipherSiloNotificationHelper.LEGACY_ACTIVE_CHANNEL_ID != CipherSiloNotificationHelper.CHANNEL_TRANSFER_ALERTS)
+    }
 }
