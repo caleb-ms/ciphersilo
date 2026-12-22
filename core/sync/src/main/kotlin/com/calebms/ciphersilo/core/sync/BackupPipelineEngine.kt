@@ -48,12 +48,24 @@ data class UploadCheckpointDto(
     val completedParts: Map<Int, String> = emptyMap()
 )
 
+data class UploadProgressUpdate(
+    val phase: String,
+    val itemIndex: Int = 0,
+    val totalItems: Int = 0,
+    val displayName: String = "",
+    val bytesTransferred: Long = 0L,
+    val totalBytes: Long = 0L,
+    val indeterminate: Boolean = false
+)
+
 data class BackupCycleReport(
     val reconciledMissingLocal: Int,
     val deduplicatedCount: Int,
     val uploadedCount: Int,
     val flushedJournalSeq: Long?,
-    val createdSnapshotKey: String?
+    val createdSnapshotKey: String?,
+    val failedCount: Int = 0,
+    val wasPaused: Boolean = false
 )
 
 fun interface PreflightConstraintChecker {
@@ -114,6 +126,28 @@ class BackupPipelineEngine(
         }
     }
 
+    suspend fun cancelQueuedUploads(): Int {
+        pauseRequested = true
+        var cancelled = 0
+        for (task in localStore.getPendingTransfers()) {
+            if (task.direction == TransferDirection.UPLOAD &&
+                (task.status == TransferStatus.QUEUED || task.status == TransferStatus.RUNNING || task.status == TransferStatus.PAUSED)
+            ) {
+                localStore.upsertTransferTask(task.copy(status = TransferStatus.CANCELLED, lastError = null))
+                cancelled++
+            }
+        }
+        _syncState.update {
+            it.copy(
+                isSyncing = false,
+                activeUploads = 0,
+                statusMessage = "Cancelled",
+                lastError = null
+            )
+        }
+        return cancelled
+    }
+
     /**
      * Reconciles any transfer rows left in `RUNNING` state (e.g. after process kill, pause, or worker
      * preemption) back to `PAUSED` or `QUEUED` so the Dashboard never displays `Uploading • 0 B`
@@ -135,7 +169,8 @@ class BackupPipelineEngine(
     suspend fun runBackupCycle(
         masterKey: MasterKey,
         preferences: SyncPreferences,
-        onAfterPartCheckpoint: (suspend (partNumber: Int) -> Unit)? = null
+        onAfterPartCheckpoint: (suspend (partNumber: Int) -> Unit)? = null,
+        onProgress: (suspend (UploadProgressUpdate) -> Unit)? = null
     ): CipherSiloResult<BackupCycleReport> = withContext(Dispatchers.IO) {
         constraintChecker.check(preferences)?.let { err ->
             _syncState.update { it.copy(statusMessage = err.message, lastError = err) }
@@ -148,6 +183,7 @@ class BackupPipelineEngine(
         try {
             pauseRequested = false
             _syncState.update { it.copy(isSyncing = true, statusMessage = "Pulling remote changes...", lastError = null) }
+            onProgress?.invoke(UploadProgressUpdate(phase = "Pulling remote changes...", indeterminate = true))
 
             // Re-queue any previously paused upload tasks so Resume Sync continues cleanly.
             val existingTasks = localStore.observeTransferQueue().first()
@@ -168,19 +204,21 @@ class BackupPipelineEngine(
 
             if (pauseRequested) {
                 _syncState.update { it.copy(isSyncing = false, activeUploads = 0, statusMessage = "Paused") }
-                return@withContext CipherSiloResult.Success(BackupCycleReport(0, 0, 0, null, null))
+                return@withContext CipherSiloResult.Success(BackupCycleReport(0, 0, 0, null, null, wasPaused = true))
             }
 
             // 2. Reconcile deleted local media (Hard Guardrail #3: local delete NEVER propagates!).
             _syncState.update { it.copy(statusMessage = "Checking local media...") }
+            onProgress?.invoke(UploadProgressUpdate(phase = "Checking local media...", indeterminate = true))
             val reconciled = reconcileDeletedLocalFiles()
 
             if (pauseRequested) {
                 _syncState.update { it.copy(isSyncing = false, activeUploads = 0, statusMessage = "Paused") }
-                return@withContext CipherSiloResult.Success(BackupCycleReport(reconciled, 0, 0, null, null))
+                return@withContext CipherSiloResult.Success(BackupCycleReport(reconciled, 0, 0, null, null, wasPaused = true))
             }
 
             // 3. Incremental scan + streaming BLAKE3 dedup + enqueue new uploads.
+            onProgress?.invoke(UploadProgressUpdate(phase = "Scanning folders for new files...", indeterminate = true))
             val deduplicated = scanAndEnqueueRules(masterKey)
 
             // 4. Resumable streaming upload queue execution.
@@ -210,7 +248,25 @@ class BackupPipelineEngine(
                         statusMessage = "Uploading ${index + 1} of ${pendingUploads.size}: $label"
                     )
                 }
-                val uploadRes = processUploadTask(masterKey, task, onAfterPartCheckpoint)
+                onProgress?.invoke(
+                    UploadProgressUpdate(
+                        phase = "Uploading",
+                        itemIndex = index + 1,
+                        totalItems = pendingUploads.size,
+                        displayName = label,
+                        bytesTransferred = task.bytesTransferred,
+                        totalBytes = task.totalBytes,
+                        indeterminate = task.totalBytes <= 0L
+                    )
+                )
+                val uploadRes = processUploadTask(
+                    masterKey = masterKey,
+                    task = task,
+                    itemIndex = index + 1,
+                    totalItems = pendingUploads.size,
+                    onAfterPartCheckpoint = onAfterPartCheckpoint,
+                    onProgress = onProgress
+                )
                 when (uploadRes) {
                     is CipherSiloResult.Success -> {
                         if (pauseRequested) {
@@ -277,7 +333,7 @@ class BackupPipelineEngine(
                     )
                 }
                 return@withContext CipherSiloResult.Success(
-                    BackupCycleReport(reconciled, deduplicated, uploadedCount, flushedSeq, null)
+                    BackupCycleReport(reconciled, deduplicated, uploadedCount, flushedSeq, null, wasPaused = true)
                 )
             }
 
@@ -458,7 +514,10 @@ class BackupPipelineEngine(
     private suspend fun processUploadTask(
         masterKey: MasterKey,
         task: TransferTask,
-        onAfterPartCheckpoint: (suspend (partNumber: Int) -> Unit)?
+        itemIndex: Int,
+        totalItems: Int,
+        onAfterPartCheckpoint: (suspend (partNumber: Int) -> Unit)?,
+        onProgress: (suspend (UploadProgressUpdate) -> Unit)?
     ): CipherSiloResult<Unit> {
         val rawCheckpoint = task.partCheckpointsJson
             ?: return CipherSiloResult.Failure(CipherSiloError.StorageError.IoFailure("Missing upload checkpoint metadata"))
@@ -520,6 +579,17 @@ class BackupPipelineEngine(
                                 partCheckpointsJson = json.encodeToString(checkpoint)
                             )
                             localStore.upsertTransferTask(runningTask)
+                            onProgress?.invoke(
+                                UploadProgressUpdate(
+                                    phase = "Uploading",
+                                    itemIndex = itemIndex,
+                                    totalItems = totalItems,
+                                    displayName = checkpoint.displayName,
+                                    bytesTransferred = approxBytes,
+                                    totalBytes = checkpoint.encryptedSizeBytes,
+                                    indeterminate = false
+                                )
+                            )
                             onAfterPartCheckpoint?.invoke(partNumber)
                         }
                     }
@@ -570,6 +640,17 @@ class BackupPipelineEngine(
                         lastError = null,
                         displayName = checkpoint.displayName,
                         mimeType = checkpoint.mimeType
+                    )
+                )
+                onProgress?.invoke(
+                    UploadProgressUpdate(
+                        phase = "Uploading",
+                        itemIndex = itemIndex,
+                        totalItems = totalItems,
+                        displayName = checkpoint.displayName,
+                        bytesTransferred = checkpoint.encryptedSizeBytes,
+                        totalBytes = checkpoint.encryptedSizeBytes,
+                        indeterminate = false
                     )
                 )
                 CipherSiloResult.Success(Unit)

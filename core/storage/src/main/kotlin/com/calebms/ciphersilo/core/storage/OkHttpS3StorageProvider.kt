@@ -31,6 +31,8 @@ import java.io.InputStream
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
@@ -562,13 +564,22 @@ class OkHttpS3StorageProvider(
         })
     }
 
-    private fun mapIoException(io: IOException): CipherSiloError = when (io) {
-        is SocketTimeoutException -> CipherSiloError.NetworkError.Timeout(cause = io)
-        is UnknownHostException -> CipherSiloError.NetworkError.Offline(
+    private fun mapIoException(io: IOException): CipherSiloError = when {
+        io is SocketTimeoutException -> CipherSiloError.NetworkError.Timeout(cause = io)
+        io is SSLHandshakeException ||
+            io is SSLException ||
+            io.message?.contains("HANDSHAKE_FAILURE", ignoreCase = true) == true ||
+            io.message?.contains("CIPHER_MISMATCH", ignoreCase = true) == true ->
+            CipherSiloError.NetworkError.TlsHandshakeFailure(
+                message = "TLS handshake failed (${io.javaClass.simpleName})",
+                cause = io,
+                diagnosticCode = io.javaClass.simpleName
+            )
+        io is UnknownHostException -> CipherSiloError.NetworkError.Offline(
             message = "Could not reach the endpoint URL.",
             diagnosticCode = "UnknownHostException"
         )
-        is ConnectException -> CipherSiloError.NetworkError.Offline(
+        io is ConnectException -> CipherSiloError.NetworkError.Offline(
             message = "Could not connect to the endpoint URL.",
             diagnosticCode = "ConnectException"
         )

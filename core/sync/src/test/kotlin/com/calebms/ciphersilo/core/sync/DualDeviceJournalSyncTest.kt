@@ -32,8 +32,8 @@ class DualDeviceJournalSyncTest {
         var clockA = 1_000L
         var clockB = 1_000L
 
-        val engineA = JournalSyncEngine(bucket, crypto, storeA, "device-a", compactionThreshold = 50) { clockA }
-        val engineB = JournalSyncEngine(bucket, crypto, storeB, "device-b", compactionThreshold = 50) { clockB }
+        val engineA = JournalSyncEngine(bucket, crypto, storeA, "device-a", compactionThreshold = 50, clockEpochMs = { clockA })
+        val engineB = JournalSyncEngine(bucket, crypto, storeB, "device-b", compactionThreshold = 50, clockEpochMs = { clockB })
 
         crypto.generateMasterKey().use { mk ->
             // Baseline shared state seeded by Device A.
@@ -128,7 +128,7 @@ class DualDeviceJournalSyncTest {
         val bucket = InMemoryStorageProvider()
         val storeA = InMemoryVaultLocalStore()
         var now = 10_000L
-        val engineA = JournalSyncEngine(bucket, crypto, storeA, "device-a", compactionThreshold = 3) { now }
+        val engineA = JournalSyncEngine(bucket, crypto, storeA, "device-a", compactionThreshold = 3, clockEpochMs = { now })
 
         crypto.generateMasterKey().use { mk ->
             val main = VaultFolder("main", null, "Main", isMainRoot = true, now, now, false, "device-a")
@@ -152,7 +152,7 @@ class DualDeviceJournalSyncTest {
             // Hydrate brand-new Device C from empty store.
             bucket.getHistory.clear()
             val storeC = InMemoryVaultLocalStore()
-            val engineC = JournalSyncEngine(bucket, crypto, storeC, "device-c", compactionThreshold = 50) { now }
+            val engineC = JournalSyncEngine(bucket, crypto, storeC, "device-c", compactionThreshold = 50, clockEpochMs = { now })
             val rebuilt = (engineC.rebuildLocalIndexFromBucket(mk) as CipherSiloResult.Success).value
 
             assertNotNull(rebuilt.snapshotApplied)

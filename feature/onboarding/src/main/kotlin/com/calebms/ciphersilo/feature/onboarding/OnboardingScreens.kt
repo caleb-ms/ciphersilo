@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
@@ -30,6 +32,8 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -42,6 +46,7 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -72,7 +77,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.calebms.ciphersilo.core.model.AddressingStyle
 import com.calebms.ciphersilo.core.model.NetworkConstraint
@@ -99,8 +107,10 @@ fun OnboardingFlow(
     val progress = stepProgress(state.step)
 
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .then(modifier)
             .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 16.dp),
@@ -676,17 +686,22 @@ private fun CredentialsStep(
 
         ProviderPreset.CLOUDFLARE_R2 -> {
             if (!state.useCustomEndpointOverride) {
+                val r2IdHasWarning = state.r2AccountId.isNotBlank() &&
+                    !OnboardingController.isValidR2AccountIdFormat(state.r2AccountId)
                 OutlinedTextField(
                     value = state.r2AccountId,
                     onValueChange = { controller.updateR2AccountId(it) },
                     label = { Text("Account ID") },
+                    isError = r2IdHasWarning,
                     supportingText = {
-                        val preview = if (state.r2AccountId.isNotBlank()) {
-                            "Endpoint: ${OnboardingController.buildR2Endpoint(state.r2AccountId)}"
-                        } else {
-                            "Found in the R2 Overview right sidebar"
+                        val message = when {
+                            r2IdHasWarning ->
+                                "Cloudflare Account IDs are 32 hex characters (0–9, a–f). Double-check for typos, or use Custom endpoint override for EU jurisdiction."
+                            state.r2AccountId.isNotBlank() ->
+                                "Endpoint: ${OnboardingController.buildR2Endpoint(state.r2AccountId)}"
+                            else -> "Found in the R2 Overview right sidebar"
                         }
-                        Text(preview)
+                        Text(message)
                     },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
@@ -933,6 +948,8 @@ private fun NewVaultPassphraseStep(
     onCreateVault: () -> Unit
 ) {
     val autofillManager = LocalAutofillManager.current
+    var showPassphrase by rememberSaveable { mutableStateOf(false) }
+    var showConfirmPassphrase by rememberSaveable { mutableStateOf(false) }
     Text("Create Vault Passphrase", style = MaterialTheme.typography.headlineMedium)
     Text(
         "No existing vault found. Your passphrase encrypts your Master Key locally on this device.",
@@ -952,18 +969,62 @@ private fun NewVaultPassphraseStep(
         value = state.passphrase,
         onValueChange = { controller.updateNewPassphrase(it) },
         label = { Text("Vault Passphrase") },
-        visualTransformation = PasswordVisualTransformation(),
+        visualTransformation = if (showPassphrase) {
+            VisualTransformation.None
+        } else {
+            PasswordVisualTransformation()
+        },
+        trailingIcon = {
+            IconButton(onClick = { showPassphrase = !showPassphrase }) {
+                Icon(
+                    imageVector = if (showPassphrase) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                    contentDescription = if (showPassphrase) "Hide passphrase" else "Show passphrase"
+                )
+            }
+        },
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Password,
+            autoCorrectEnabled = false,
+            imeAction = ImeAction.Next
+        ),
         singleLine = true,
         modifier = Modifier
             .fillMaxWidth()
             .semantics { contentType = ContentType.NewPassword }
     )
-    Text("Strength: ${state.passphraseStrength.name}", style = MaterialTheme.typography.labelMedium)
+    if (state.passphrase.isNotEmpty()) {
+        Text("Strength: ${state.passphraseStrength.name}", style = MaterialTheme.typography.labelMedium)
+    }
     OutlinedTextField(
         value = state.confirmPassphrase,
         onValueChange = { controller.updateConfirmPassphrase(it) },
         label = { Text("Confirm Passphrase") },
-        visualTransformation = PasswordVisualTransformation(),
+        visualTransformation = if (showConfirmPassphrase) {
+            VisualTransformation.None
+        } else {
+            PasswordVisualTransformation()
+        },
+        trailingIcon = {
+            IconButton(onClick = { showConfirmPassphrase = !showConfirmPassphrase }) {
+                Icon(
+                    imageVector = if (showConfirmPassphrase) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                    contentDescription = if (showConfirmPassphrase) "Hide passphrase" else "Show passphrase"
+                )
+            }
+        },
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Password,
+            autoCorrectEnabled = false,
+            imeAction = ImeAction.Done
+        ),
+        keyboardActions = KeyboardActions(
+            onDone = {
+                if (!state.isLoading) {
+                    autofillManager?.commit()
+                    onCreateVault()
+                }
+            }
+        ),
         singleLine = true,
         modifier = Modifier.fillMaxWidth()
     )
@@ -1139,11 +1200,32 @@ private fun ExistingVaultUnlockStep(
     }
 
     if (state.unlockMode == UnlockMode.PASSPHRASE) {
+        var showUnlockPassphrase by rememberSaveable { mutableStateOf(false) }
         OutlinedTextField(
             value = state.unlockPassphrase,
             onValueChange = { controller.updateUnlockPassphrase(it) },
             label = { Text("Vault Passphrase") },
-            visualTransformation = PasswordVisualTransformation(),
+            visualTransformation = if (showUnlockPassphrase) {
+                VisualTransformation.None
+            } else {
+                PasswordVisualTransformation()
+            },
+            trailingIcon = {
+                IconButton(onClick = { showUnlockPassphrase = !showUnlockPassphrase }) {
+                    Icon(
+                        imageVector = if (showUnlockPassphrase) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        contentDescription = if (showUnlockPassphrase) "Hide passphrase" else "Show passphrase"
+                    )
+                }
+            },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                autoCorrectEnabled = false,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = { if (!state.isLoading) onUnlock() }
+            ),
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()

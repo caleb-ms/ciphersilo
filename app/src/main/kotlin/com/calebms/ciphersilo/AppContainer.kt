@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 sealed interface SessionState {
@@ -211,52 +212,54 @@ class AppContainer(context: Context) {
         }
     }
 
-    suspend fun unlockLockedVaultWithPassphrase(passphrase: CharArray): CipherSiloResult<Unit> {
-        val config = currentLockedConfig()
-            ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
-        return when (
-            val res = bootstrapperFor(config).unlockWithPassphrase(
-                config = config,
-                passphrase = passphrase,
-                deviceFriendlyName = deviceFriendlyName(),
-                rebuildLocalIndex = false
-            )
-        ) {
-            is CipherSiloResult.Success -> {
-                val prefs = secretStore.loadSyncPreferences()
-                prefsFlow.value = prefs
-                activateUnlockedSession(config, res.value.masterKey)
-                workScheduler.applySchedule(prefs)
-                CipherSiloResult.Success(Unit)
+    suspend fun unlockLockedVaultWithPassphrase(passphrase: CharArray): CipherSiloResult<Unit> =
+        withContext(Dispatchers.IO) {
+            val config = currentLockedConfig()
+                ?: return@withContext CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+            when (
+                val res = bootstrapperFor(config).unlockWithPassphrase(
+                    config = config,
+                    passphrase = passphrase,
+                    deviceFriendlyName = deviceFriendlyName(),
+                    rebuildLocalIndex = false
+                )
+            ) {
+                is CipherSiloResult.Success -> {
+                    val prefs = secretStore.loadSyncPreferences()
+                    prefsFlow.value = prefs
+                    activateUnlockedSession(config, res.value.masterKey)
+                    workScheduler.applySchedule(prefs)
+                    CipherSiloResult.Success(Unit)
+                }
+                is CipherSiloResult.Failure -> res
             }
-            is CipherSiloResult.Failure -> res
         }
-    }
 
-    suspend fun unlockLockedVaultWithRecoveryKey(words: List<String>): CipherSiloResult<Unit> {
-        if (!crypto.validateRecoveryMnemonic(words)) {
-            return CipherSiloResult.Failure(CipherSiloError.CryptoError.InvalidMnemonic)
-        }
-        val config = currentLockedConfig()
-            ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
-        return when (
-            val res = bootstrapperFor(config).unlockWithRecoveryKey(
-                config = config,
-                mnemonicWords = words,
-                deviceFriendlyName = deviceFriendlyName(),
-                rebuildLocalIndex = false
-            )
-        ) {
-            is CipherSiloResult.Success -> {
-                val prefs = secretStore.loadSyncPreferences()
-                prefsFlow.value = prefs
-                activateUnlockedSession(config, res.value.masterKey)
-                workScheduler.applySchedule(prefs)
-                CipherSiloResult.Success(Unit)
+    suspend fun unlockLockedVaultWithRecoveryKey(words: List<String>): CipherSiloResult<Unit> =
+        withContext(Dispatchers.IO) {
+            if (!crypto.validateRecoveryMnemonic(words)) {
+                return@withContext CipherSiloResult.Failure(CipherSiloError.CryptoError.InvalidMnemonic)
             }
-            is CipherSiloResult.Failure -> res
+            val config = currentLockedConfig()
+                ?: return@withContext CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+            when (
+                val res = bootstrapperFor(config).unlockWithRecoveryKey(
+                    config = config,
+                    mnemonicWords = words,
+                    deviceFriendlyName = deviceFriendlyName(),
+                    rebuildLocalIndex = false
+                )
+            ) {
+                is CipherSiloResult.Success -> {
+                    val prefs = secretStore.loadSyncPreferences()
+                    prefsFlow.value = prefs
+                    activateUnlockedSession(config, res.value.masterKey)
+                    workScheduler.applySchedule(prefs)
+                    CipherSiloResult.Success(Unit)
+                }
+                is CipherSiloResult.Failure -> res
+            }
         }
-    }
 
     fun unlockWithBiometricVerified(): CipherSiloResult<Unit> {
         val config = currentLockedConfig()
@@ -281,8 +284,12 @@ class AppContainer(context: Context) {
         if (!prefsFlow.value.biometricLockEnabled) return
         BackupWorkerRegistry.runner = null
         BackupWorkerRegistry.onWorkerStopped = null
+        BackupWorkerRegistry.onPauseAction = null
+        BackupWorkerRegistry.onCancelAction = null
         DownloadWorkerRegistry.runner = null
         DownloadWorkerRegistry.onWorkerStopped = null
+        DownloadWorkerRegistry.onPauseAction = null
+        DownloadWorkerRegistry.onCancelAction = null
         workScheduler.cancelImmediateSync()
         clearAllMediaPreviews()
         activeMasterKey?.let { secretStore.saveCachedMasterKey(it) }
@@ -391,20 +398,37 @@ class AppContainer(context: Context) {
         BackupWorkerRegistry.onWorkerStopped = {
             repository.reconcileStaleTransfers(markAsPaused = false)
         }
-        DownloadWorkerRegistry.runner = {
-            downloadPipeline.drainDownloadQueue()
+        BackupWorkerRegistry.onPauseAction = {
+            repository.pauseSync()
+        }
+        BackupWorkerRegistry.onCancelAction = {
+            workScheduler.cancelImmediateSync()
+            backupPipeline.cancelQueuedUploads()
+        }
+        DownloadWorkerRegistry.runner = { onProgress ->
+            downloadPipeline.drainDownloadQueueWithReport(onProgress)
         }
         DownloadWorkerRegistry.onWorkerStopped = {
             if (downloadPipeline.reconcileStaleRunningDownloads()) {
                 workScheduler.enqueueDownloads()
             }
         }
-        BackupWorkerRegistry.runner = {
+        DownloadWorkerRegistry.onPauseAction = {
+            downloadPipeline.pauseAllDownloads()
+        }
+        DownloadWorkerRegistry.onCancelAction = {
+            downloadPipeline.cancelAllDownloads()
+        }
+        BackupWorkerRegistry.runner = { onProgress ->
             val mk = activeMasterKey
             if (mk == null) {
                 CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
             } else {
-                backupPipeline.runBackupCycle(mk, secretStore.loadSyncPreferences())
+                backupPipeline.runBackupCycle(
+                    masterKey = mk,
+                    preferences = secretStore.loadSyncPreferences(),
+                    onProgress = onProgress
+                )
             }
         }
 
@@ -428,8 +452,12 @@ class AppContainer(context: Context) {
             override suspend fun lockVaultNow() {
                 BackupWorkerRegistry.runner = null
                 BackupWorkerRegistry.onWorkerStopped = null
+                BackupWorkerRegistry.onPauseAction = null
+                BackupWorkerRegistry.onCancelAction = null
                 DownloadWorkerRegistry.runner = null
                 DownloadWorkerRegistry.onWorkerStopped = null
+                DownloadWorkerRegistry.onPauseAction = null
+                DownloadWorkerRegistry.onCancelAction = null
                 workScheduler.cancelImmediateSync()
                 clearAllMediaPreviews()
                 val bioEnabled = prefsFlow.value.biometricLockEnabled

@@ -325,4 +325,37 @@ class OnboardingControllerTest {
             assertEquals(expected.third, controller.state.value.errorDiagnosticDetail)
         }
     }
+
+    @Test
+    fun cloudflareR2AccountIdFormatValidationChecks32HexChars() {
+        assertTrue(OnboardingController.isValidR2AccountIdFormat("0123456789abcdef0123456789abcdef"))
+        assertTrue(OnboardingController.isValidR2AccountIdFormat("  0123456789ABCDEF0123456789abcdef  "))
+        assertFalse(OnboardingController.isValidR2AccountIdFormat(""))
+        assertFalse(OnboardingController.isValidR2AccountIdFormat("0123456789abcdef0123456789abcde")) // 31 chars
+        assertFalse(OnboardingController.isValidR2AccountIdFormat("0123456789abcdef0123456789abcdef0")) // 33 chars
+        assertFalse(OnboardingController.isValidR2AccountIdFormat("0123456789abcdef0123456789abcdeg")) // non-hex
+    }
+
+    @Test
+    fun tlsHandshakeFailureOnR2ShowsFriendlyAccountIdAndEuHint() = runTest {
+        val error = CipherSiloError.NetworkError.TlsHandshakeFailure(
+            message = "TLS handshake failed (SSLHandshakeException)",
+            diagnosticCode = "SSLHandshakeException"
+        )
+        val controller = OnboardingController(FakeGateway(probeResult = CipherSiloResult.Failure(error)))
+        controller.selectProvider(ProviderPreset.CLOUDFLARE_R2)
+        controller.proceedToCredentials()
+        controller.updateR2AccountId("0123456789abcdef0123456789abcdef")
+        controller.updateCredentials(
+            bucketName = "my-r2-bucket",
+            accessKeyId = "ak-r2",
+            secretAccessKey = "sk-r2"
+        )
+        controller.probeConnection()
+
+        assertEquals("TLS handshake failed.", controller.state.value.errorMessage)
+        assertTrue(controller.state.value.errorActionHint!!.contains("32-character Account ID", ignoreCase = true))
+        assertTrue(controller.state.value.errorActionHint!!.contains(".eu.", ignoreCase = true))
+        assertEquals("Code: SSLHandshakeException · Region: auto", controller.state.value.errorDiagnosticDetail)
+    }
 }

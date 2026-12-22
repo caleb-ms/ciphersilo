@@ -760,6 +760,17 @@ class OnboardingController(
                 "Enable Automatic date & time in Android Settings.",
                 diagnostic
             )
+            error is CipherSiloError.NetworkError.TlsHandshakeFailure ||
+                code == "SSLHandshakeException" ||
+                code == "SSLException" -> Triple(
+                "TLS handshake failed.",
+                if (state.selectedPreset == ProviderPreset.CLOUDFLARE_R2) {
+                    "Double-check your 32-character Account ID for typos (or include .eu. via Custom endpoint override if your bucket uses EU jurisdiction)."
+                } else {
+                    "Verify the endpoint hostname and TLS certificate (HTTPS)."
+                },
+                diagnostic
+            )
             error is CipherSiloError.NetworkError.Offline || code == "UnknownHostException" -> Triple(
                 "Could not reach the endpoint URL.",
                 "Check your internet connection and verify the endpoint URL format.",
@@ -787,6 +798,10 @@ class OnboardingController(
     companion object {
         private val BACKBLAZE_REGION_REGEX = Regex("""(?i)s3\.([a-z0-9-]+)\.backblazeb2\.com""")
         private val R2_URL_ACCOUNT_REGEX = Regex("""(?i)^https?://([a-z0-9-]+)\.r2\.cloudflarestorage\.com/?.*$""")
+        private val R2_ACCOUNT_ID_REGEX = Regex("^[0-9a-fA-F]{32}$")
+
+        fun isValidR2AccountIdFormat(accountId: String): Boolean =
+            R2_ACCOUNT_ID_REGEX.matches(accountId.trim())
 
         fun parseBackblazeRegion(endpoint: String): String? =
             BACKBLAZE_REGION_REGEX.find(endpoint.trim())?.groupValues?.getOrNull(1)?.lowercase(Locale.ROOT)

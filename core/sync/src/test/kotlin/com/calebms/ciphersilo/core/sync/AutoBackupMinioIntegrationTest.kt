@@ -141,9 +141,13 @@ class AutoBackupMinioIntegrationTest {
 
             // 1. Cycle 1 crashes mid-multipart upload right after Part 1 is checkpointed!
             val crashed = try {
-                engine1.runBackupCycle(mk, SyncPreferences()) { partNumber ->
-                    if (partNumber == 1) throw RuntimeException("Simulated process death after part 1")
-                }
+                engine1.runBackupCycle(
+                    masterKey = mk,
+                    preferences = SyncPreferences(),
+                    onAfterPartCheckpoint = { partNumber ->
+                        if (partNumber == 1) throw RuntimeException("Simulated process death after part 1")
+                    }
+                )
                 false
             } catch (_: RuntimeException) {
                 true

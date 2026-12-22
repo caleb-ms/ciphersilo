@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BugReport
@@ -41,12 +42,15 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.ScreenshotMonitor
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -117,6 +121,8 @@ fun SettingsScreen(
     var backfillJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var newPass by remember { mutableStateOf("") }
     var confirmPass by remember { mutableStateOf("") }
+    var showNewPass by remember { mutableStateOf(false) }
+    var showConfirmPass by remember { mutableStateOf(false) }
 
     LaunchedEffect(status) {
         status?.let { msg ->
@@ -133,7 +139,9 @@ fun SettingsScreen(
             text = {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.imePadding()
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .imePadding()
                 ) {
                     Text(
                         "Only re-wraps your Master Key in vault.json — zero blobs are re-uploaded.",
@@ -144,7 +152,24 @@ fun SettingsScreen(
                         value = newPass,
                         onValueChange = { newPass = it },
                         label = { Text("New Passphrase") },
-                        visualTransformation = PasswordVisualTransformation(),
+                        visualTransformation = if (showNewPass) {
+                            androidx.compose.ui.text.input.VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            IconButton(onClick = { showNewPass = !showNewPass }) {
+                                Icon(
+                                    imageVector = if (showNewPass) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showNewPass) "Hide passphrase" else "Show passphrase"
+                                )
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Password,
+                            autoCorrectEnabled = false,
+                            imeAction = androidx.compose.ui.text.input.ImeAction.Next
+                        ),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -152,7 +177,24 @@ fun SettingsScreen(
                         value = confirmPass,
                         onValueChange = { confirmPass = it },
                         label = { Text("Confirm Passphrase") },
-                        visualTransformation = PasswordVisualTransformation(),
+                        visualTransformation = if (showConfirmPass) {
+                            androidx.compose.ui.text.input.VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            IconButton(onClick = { showConfirmPass = !showConfirmPass }) {
+                                Icon(
+                                    imageVector = if (showConfirmPass) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showConfirmPass) "Hide passphrase" else "Show passphrase"
+                                )
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Password,
+                            autoCorrectEnabled = false,
+                            imeAction = androidx.compose.ui.text.input.ImeAction.Done
+                        ),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -285,7 +327,7 @@ fun SettingsScreen(
                 }
             }
             Text(
-                text = "Shows progress for active encrypted uploads and error alerts.",
+                text = "Active Transfers (silent progress) and Backup & Download Alerts.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -632,7 +674,7 @@ fun SettingsScreen(
             AboutLinkRow(
                 icon = Icons.Rounded.Person,
                 title = "Developer",
-                subtitle = "Caleb Musili (@caleb-ms)",
+                subtitle = "Caleb MS Group (@caleb-ms)",
                 onClick = { onOpenUrl("https://github.com/caleb-ms") }
             )
             AboutLinkRow(

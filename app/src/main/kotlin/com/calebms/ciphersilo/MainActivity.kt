@@ -29,15 +29,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Folder
@@ -50,12 +56,15 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SpaceDashboard
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarDefaults
@@ -84,11 +93,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -252,7 +268,7 @@ class MainActivity : FragmentActivity() {
                             )
                         }
                         Scaffold(
-                            contentWindowInsets = WindowInsets.safeDrawing,
+                            contentWindowInsets = WindowInsets.safeDrawing.exclude(WindowInsets.ime),
                             containerColor = MaterialTheme.colorScheme.background,
                             snackbarHost = { CipherSiloSnackbarHost(rootSnackbarHost) }
                         ) { innerPadding ->
@@ -281,7 +297,7 @@ class MainActivity : FragmentActivity() {
                             }
                         }
                         Scaffold(
-                            contentWindowInsets = WindowInsets.safeDrawing,
+                            contentWindowInsets = WindowInsets.safeDrawing.exclude(WindowInsets.ime),
                             containerColor = MaterialTheme.colorScheme.background,
                             snackbarHost = { CipherSiloSnackbarHost(rootSnackbarHost) }
                         ) { innerPadding ->
@@ -737,7 +753,7 @@ private fun UnlockedAppShell(
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
-            contentWindowInsets = WindowInsets.safeDrawing,
+            contentWindowInsets = WindowInsets.safeDrawing.exclude(WindowInsets.ime),
             containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = { CipherSiloSnackbarHost(snackbarHostState) },
             bottomBar = {
@@ -906,164 +922,215 @@ private fun VaultLockedScreen(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
+    val inputBringIntoView = remember { BringIntoViewRequester() }
     var useRecoveryMode by rememberSaveable { mutableStateOf(false) }
     var passphrase by remember { mutableStateOf("") }
+    var showPassphrase by rememberSaveable { mutableStateOf(false) }
     var recoveryInput by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Spacer(Modifier.height(16.dp))
-        Box(
-            modifier = Modifier
-                .size(60.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Lock,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(30.dp)
-            )
+    val triggerUnlock: () -> Unit = {
+        if (!isLoading && (if (!useRecoveryMode) passphrase.isNotEmpty() else recoveryInput.isNotBlank())) {
+            isLoading = true
+            errorMessage = null
+            scope.launch {
+                val result = if (!useRecoveryMode) {
+                    val current = passphrase
+                    passphrase = ""
+                    onUnlockWithPassphrase(current)
+                } else {
+                    val words = recoveryInput.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                    recoveryInput = ""
+                    onUnlockWithRecoveryKey(words)
+                }
+                isLoading = false
+                if (result is CipherSiloResult.Failure) {
+                    errorMessage = result.error.message
+                }
+            }
         }
-        Text("Vault Locked", style = MaterialTheme.typography.headlineMedium)
-        Text(
-            text = bucketSummary,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+    }
 
-        errorMessage?.let { msg ->
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .then(modifier)
+            .imePadding()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Spacer(Modifier.height(16.dp))
+            Box(
+                modifier = Modifier
+                    .size(60.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = msg,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(12.dp)
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(30.dp)
                 )
             }
-        }
+            Text("Vault Locked", style = MaterialTheme.typography.headlineMedium)
+            Text(
+                text = bucketSummary,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
-        if (canUnlockWithBiometric) {
-            Button(
-                onClick = onTriggerBiometricUnlock,
-                enabled = !isLoading,
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Icon(Icons.Rounded.Fingerprint, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.size(8.dp))
-                Text("Unlock with Biometrics")
+            errorMessage?.let { msg ->
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                ) {
+                    Text(
+                        text = msg,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
             }
-        }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = !useRecoveryMode,
-                onClick = {
-                    useRecoveryMode = false
-                    errorMessage = null
-                },
-                label = { Text("Passphrase") }
-            )
-            FilterChip(
-                selected = useRecoveryMode,
-                onClick = {
-                    useRecoveryMode = true
-                    errorMessage = null
-                },
-                label = { Text("24-Word Recovery Key") }
-            )
-        }
+            if (canUnlockWithBiometric) {
+                Button(
+                    onClick = onTriggerBiometricUnlock,
+                    enabled = !isLoading,
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Rounded.Fingerprint, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.size(8.dp))
+                    Text("Unlock with Biometrics")
+                }
+            }
 
-        if (!useRecoveryMode) {
-            OutlinedTextField(
-                value = passphrase,
-                onValueChange = {
-                    passphrase = it
-                    errorMessage = null
-                },
-                label = { Text("Vault Passphrase") },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedButton(
-                onClick = {
-                    scope.launch {
-                        val saved = onUseSavedPassphrase()
-                        if (saved == null) {
-                            errorMessage = "No saved CipherSilo passphrase found on this device."
-                        } else {
-                            passphrase = saved
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = !useRecoveryMode,
+                    onClick = {
+                        useRecoveryMode = false
+                        errorMessage = null
+                    },
+                    label = { Text("Passphrase") }
+                )
+                FilterChip(
+                    selected = useRecoveryMode,
+                    onClick = {
+                        useRecoveryMode = true
+                        errorMessage = null
+                    },
+                    label = { Text("24-Word Recovery Key") }
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewRequester(inputBringIntoView),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (!useRecoveryMode) {
+                    OutlinedTextField(
+                        value = passphrase,
+                        onValueChange = {
+                            passphrase = it
                             errorMessage = null
-                        }
+                        },
+                        label = { Text("Vault Passphrase") },
+                        visualTransformation = if (showPassphrase) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            IconButton(onClick = { showPassphrase = !showPassphrase }) {
+                                Icon(
+                                    imageVector = if (showPassphrase) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showPassphrase) "Hide passphrase" else "Show passphrase"
+                                )
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { triggerUnlock() }),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentType = ContentType.Password }
+                            .onFocusEvent { state ->
+                                if (state.isFocused) {
+                                    scope.launch { inputBringIntoView.bringIntoView() }
+                                }
+                            }
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val saved = onUseSavedPassphrase()
+                                if (saved == null) {
+                                    errorMessage = "No saved CipherSilo passphrase found on this device."
+                                } else {
+                                    passphrase = saved
+                                    errorMessage = null
+                                }
+                            }
+                        },
+                        enabled = !isLoading,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Use Saved Passphrase")
                     }
-                },
-                enabled = !isLoading,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text("Use Saved Passphrase")
-            }
-        } else {
-            OutlinedTextField(
-                value = recoveryInput,
-                onValueChange = {
-                    recoveryInput = it
-                    errorMessage = null
-                },
-                label = { Text("24 BIP39 Recovery Words") },
-                minLines = 3,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
+                } else {
+                    OutlinedTextField(
+                        value = recoveryInput,
+                        onValueChange = {
+                            recoveryInput = it
+                            errorMessage = null
+                        },
+                        label = { Text("24 BIP39 Recovery Words") },
+                        minLines = 3,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusEvent { state ->
+                                if (state.isFocused) {
+                                    scope.launch { inputBringIntoView.bringIntoView() }
+                                }
+                            }
+                    )
+                }
 
-        Button(
-            onClick = {
-                isLoading = true
-                errorMessage = null
-                scope.launch {
-                    val result = if (!useRecoveryMode) {
-                        val current = passphrase
-                        passphrase = ""
-                        onUnlockWithPassphrase(current)
+                Button(
+                    onClick = triggerUnlock,
+                    enabled = !isLoading && (if (!useRecoveryMode) passphrase.isNotEmpty() else recoveryInput.isNotBlank()),
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
                     } else {
-                        val words = recoveryInput.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-                        recoveryInput = ""
-                        onUnlockWithRecoveryKey(words)
-                    }
-                    isLoading = false
-                    if (result is CipherSiloResult.Failure) {
-                        errorMessage = result.error.message
+                        Text("Unlock Vault")
                     }
                 }
-            },
-            enabled = !isLoading && (if (!useRecoveryMode) passphrase.isNotEmpty() else recoveryInput.isNotBlank()),
-            modifier = Modifier.fillMaxWidth().height(50.dp),
-            shape = RoundedCornerShape(14.dp)
-        ) {
-            if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onPrimary
-                )
-            } else {
-                Text("Unlock Vault")
             }
         }
     }

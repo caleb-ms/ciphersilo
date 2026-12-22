@@ -24,6 +24,31 @@ import java.io.FileOutputStream
 import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 
+data class DownloadProgressUpdate(
+    val displayName: String,
+    val bytesTransferred: Long,
+    val totalBytes: Long,
+    val indeterminate: Boolean = false
+)
+
+data class DownloadDrainReport(
+    val completedCount: Int,
+    val failedCount: Int,
+    val lastDisplayName: String? = null,
+    val lastMimeType: String? = null,
+    val lastExportedUri: String? = null,
+    val lastError: String? = null
+)
+
+private data class DownloadTaskOutcome(
+    val completed: Boolean,
+    val failed: Boolean = false,
+    val displayName: String? = null,
+    val mimeType: String? = null,
+    val exportedUri: String? = null,
+    val errorMessage: String? = null
+)
+
 /**
  * Dedicated, immediate download queue engine completely decoupled from auto-backup scheduling,
  * `syncPaused`, `WIFI_ONLY`, and `requiresCharging`.
@@ -48,11 +73,24 @@ class DownloadPipelineEngine(
     private val downloadMutex = Mutex()
     private val activeTaskJobs = ConcurrentHashMap<String, Job>()
 
-    suspend fun drainDownloadQueue(): CipherSiloResult<Int> = withContext(Dispatchers.IO) {
+    suspend fun drainDownloadQueue(): CipherSiloResult<Int> =
+        when (val res = drainDownloadQueueWithReport()) {
+            is CipherSiloResult.Success -> CipherSiloResult.Success(res.value.completedCount)
+            is CipherSiloResult.Failure -> res
+        }
+
+    suspend fun drainDownloadQueueWithReport(
+        onProgress: (suspend (DownloadProgressUpdate) -> Unit)? = null
+    ): CipherSiloResult<DownloadDrainReport> = withContext(Dispatchers.IO) {
         if (!downloadMutex.tryLock()) {
-            return@withContext CipherSiloResult.Success(0)
+            return@withContext CipherSiloResult.Success(DownloadDrainReport(completedCount = 0, failedCount = 0))
         }
         var completedCount = 0
+        var failedCount = 0
+        var lastDisplayName: String? = null
+        var lastMimeType: String? = null
+        var lastExportedUri: String? = null
+        var lastError: String? = null
         try {
             if (!tempDir.exists()) tempDir.mkdirs()
             while (true) {
@@ -62,14 +100,58 @@ class DownloadPipelineEngine(
                             it.status == TransferStatus.QUEUED
                     } ?: break
 
-                val result = processDownloadTask(nextTask)
-                if (result is CipherSiloResult.Success && result.value) {
-                    completedCount++
+                when (val result = processDownloadTask(nextTask, onProgress)) {
+                    is CipherSiloResult.Success -> {
+                        val outcome = result.value
+                        if (outcome.completed) {
+                            completedCount++
+                            lastDisplayName = outcome.displayName
+                            lastMimeType = outcome.mimeType
+                            lastExportedUri = outcome.exportedUri
+                        } else if (outcome.failed) {
+                            failedCount++
+                            lastError = outcome.errorMessage
+                        }
+                    }
+                    is CipherSiloResult.Failure -> {
+                        failedCount++
+                        lastError = result.error.message
+                        break
+                    }
                 }
             }
-            CipherSiloResult.Success(completedCount)
+            CipherSiloResult.Success(
+                DownloadDrainReport(
+                    completedCount = completedCount,
+                    failedCount = failedCount,
+                    lastDisplayName = lastDisplayName,
+                    lastMimeType = lastMimeType,
+                    lastExportedUri = lastExportedUri,
+                    lastError = lastError
+                )
+            )
         } finally {
             downloadMutex.unlock()
+        }
+    }
+
+    suspend fun pauseAllDownloads() {
+        val pending = localStore.getPendingTransfers().filter {
+            it.direction == TransferDirection.DOWNLOAD &&
+                (it.status == TransferStatus.QUEUED || it.status == TransferStatus.RUNNING)
+        }
+        for (task in pending) {
+            pauseDownload(task.taskId)
+        }
+    }
+
+    suspend fun cancelAllDownloads() {
+        val pending = localStore.getPendingTransfers().filter {
+            it.direction == TransferDirection.DOWNLOAD &&
+                (it.status == TransferStatus.QUEUED || it.status == TransferStatus.RUNNING || it.status == TransferStatus.PAUSED)
+        }
+        for (task in pending) {
+            cancelDownload(task.taskId)
         }
     }
 
@@ -125,10 +207,14 @@ class DownloadPipelineEngine(
                 it.status in setOf(TransferStatus.QUEUED, TransferStatus.RUNNING, TransferStatus.PAUSED, TransferStatus.FAILED)
         }
 
-    private suspend fun processDownloadTask(task: TransferTask): CipherSiloResult<Boolean> {
+    private suspend fun processDownloadTask(
+        task: TransferTask,
+        onProgress: (suspend (DownloadProgressUpdate) -> Unit)?
+    ): CipherSiloResult<DownloadTaskOutcome> {
         val fileId = task.fileId ?: run {
-            localStore.upsertTransferTask(task.copy(status = TransferStatus.FAILED, lastError = "Missing file reference."))
-            return CipherSiloResult.Success(false)
+            val err = "Missing file reference."
+            localStore.upsertTransferTask(task.copy(status = TransferStatus.FAILED, lastError = err))
+            return CipherSiloResult.Success(DownloadTaskOutcome(completed = false, failed = true, errorMessage = err))
         }
         val mk = masterKeyProvider() ?: run {
             localStore.upsertTransferTask(task.copy(status = TransferStatus.FAILED, lastError = "Vault is locked."))
@@ -137,8 +223,9 @@ class DownloadPipelineEngine(
         val record = localStore.getFileRecordById(fileId)
         val file = record?.file
         if (record == null || file == null || file.isDeleted) {
-            localStore.upsertTransferTask(task.copy(status = TransferStatus.FAILED, lastError = "File no longer exists in vault."))
-            return CipherSiloResult.Success(false)
+            val err = "File no longer exists in vault."
+            localStore.upsertTransferTask(task.copy(status = TransferStatus.FAILED, lastError = err))
+            return CipherSiloResult.Success(DownloadTaskOutcome(completed = false, failed = true, errorMessage = err))
         }
 
         val currentJob = currentCoroutineContext()[Job]
@@ -154,6 +241,14 @@ class DownloadPipelineEngine(
             mimeType = file.mimeType
         )
         localStore.upsertTransferTask(runningTask)
+        onProgress?.invoke(
+            DownloadProgressUpdate(
+                displayName = file.displayName,
+                bytesTransferred = 0L,
+                totalBytes = file.plainSizeBytes,
+                indeterminate = file.plainSizeBytes <= 0L
+            )
+        )
 
         var lastPersistedBytes = 0L
         var lastPersistedAtMs = 0L
@@ -172,7 +267,9 @@ class DownloadPipelineEngine(
                             retryCount = runningTask.retryCount + 1
                         )
                     )
-                    return CipherSiloResult.Success(false)
+                    return CipherSiloResult.Success(
+                        DownloadTaskOutcome(completed = false, failed = true, errorMessage = unwrapped.error.message)
+                    )
                 }
             }
 
@@ -202,6 +299,14 @@ class DownloadPipelineEngine(
                                     lastPersistedAtMs = now
                                     runningTask = runningTask.copy(bytesTransferred = written)
                                     localStore.upsertTransferTask(runningTask)
+                                    onProgress?.invoke(
+                                        DownloadProgressUpdate(
+                                            displayName = file.displayName,
+                                            bytesTransferred = written,
+                                            totalBytes = file.plainSizeBytes,
+                                            indeterminate = file.plainSizeBytes <= 0L
+                                        )
+                                    )
                                 }
                             }
                         )
@@ -215,7 +320,7 @@ class DownloadPipelineEngine(
                     cleanupTempFile(task.taskId)
                     val latest = localStore.getTransferTask(task.taskId)
                     if (latest?.status == TransferStatus.PAUSED || latest?.status == TransferStatus.CANCELLED) {
-                        return CipherSiloResult.Success(false)
+                        return CipherSiloResult.Success(DownloadTaskOutcome(completed = false, failed = false))
                     }
                     localStore.upsertTransferTask(
                         runningTask.copy(
@@ -224,7 +329,9 @@ class DownloadPipelineEngine(
                             retryCount = runningTask.retryCount + 1
                         )
                     )
-                    CipherSiloResult.Success(false)
+                    CipherSiloResult.Success(
+                        DownloadTaskOutcome(completed = false, failed = true, errorMessage = decryptResult.error.message)
+                    )
                 }
                 is CipherSiloResult.Success -> {
                     val digest = ByteArray(32)
@@ -234,14 +341,17 @@ class DownloadPipelineEngine(
                         !actualHashHex.equals(file.contentHashHex, ignoreCase = true)
                     ) {
                         cleanupTempFile(task.taskId)
+                        val err = "Encrypted file integrity check failed."
                         localStore.upsertTransferTask(
                             runningTask.copy(
                                 status = TransferStatus.FAILED,
-                                lastError = "Encrypted file integrity check failed.",
+                                lastError = err,
                                 retryCount = runningTask.retryCount + 1
                             )
                         )
-                        return CipherSiloResult.Success(false)
+                        return CipherSiloResult.Success(
+                            DownloadTaskOutcome(completed = false, failed = true, errorMessage = err)
+                        )
                     }
 
                     val exportedUri = exporter.exportDecryptedFile(tmpFile, file.displayName, file.mimeType)
@@ -266,7 +376,14 @@ class DownloadPipelineEngine(
                         )
                     )
                     onFileSaved(file.displayName)
-                    CipherSiloResult.Success(true)
+                    CipherSiloResult.Success(
+                        DownloadTaskOutcome(
+                            completed = true,
+                            displayName = file.displayName,
+                            mimeType = file.mimeType,
+                            exportedUri = exportedUri
+                        )
+                    )
                 }
             }
         } catch (ce: CancellationException) {
@@ -283,7 +400,7 @@ class DownloadPipelineEngine(
             cleanupTempFile(task.taskId)
             val latest = localStore.getTransferTask(task.taskId)
             if (latest?.status == TransferStatus.PAUSED || latest?.status == TransferStatus.CANCELLED) {
-                return CipherSiloResult.Success(false)
+                return CipherSiloResult.Success(DownloadTaskOutcome(completed = false, failed = false))
             }
             val reason = t.message?.take(120)?.takeIf { it.isNotBlank() } ?: "Download failed."
             localStore.upsertTransferTask(
@@ -293,7 +410,7 @@ class DownloadPipelineEngine(
                     retryCount = runningTask.retryCount + 1
                 )
             )
-            CipherSiloResult.Success(false)
+            CipherSiloResult.Success(DownloadTaskOutcome(completed = false, failed = true, errorMessage = reason))
         } finally {
             activeTaskJobs.remove(task.taskId)
         }

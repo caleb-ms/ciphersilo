@@ -14,6 +14,9 @@ import com.calebms.ciphersilo.core.model.MasterKey
 import com.calebms.ciphersilo.core.model.StorageProvider
 import com.calebms.ciphersilo.core.model.VaultFile
 import com.calebms.ciphersilo.core.model.VaultFolder
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayInputStream
@@ -43,7 +46,8 @@ class JournalSyncEngine(
     private val localStore: VaultLocalStore,
     private val localDeviceId: String,
     private val compactionThreshold: Int = DEFAULT_COMPACTION_THRESHOLD,
-    private val clockEpochMs: () -> Long = System::currentTimeMillis
+    private val clockEpochMs: () -> Long = System::currentTimeMillis,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -92,7 +96,7 @@ class JournalSyncEngine(
      * Pulls the newest snapshot (if newer than local) and replays all unseen remote journals
      * in deterministic `(seq, deviceId)` order using [LwwMergePolicy].
      */
-    suspend fun pullRemoteChanges(masterKey: MasterKey): CipherSiloResult<PullSummary> {
+    suspend fun pullRemoteChanges(masterKey: MasterKey): CipherSiloResult<PullSummary> = withContext(ioDispatcher) {
         val now = clockEpochMs()
         val existingWatermarks = localStore.getAllWatermarks().associateBy { it.deviceId }.toMutableMap()
         val knownSnapshotId = existingWatermarks.values.mapNotNull { it.lastSnapshotId }.maxOrNull()
@@ -101,7 +105,7 @@ class JournalSyncEngine(
         // 1. Discover newest snapshot.
         val snapshotKeys = when (val list = listAllKeys(CryptoConstants.SNAPSHOTS_PREFIX)) {
             is CipherSiloResult.Success -> list.value
-            is CipherSiloResult.Failure -> return list
+            is CipherSiloResult.Failure -> return@withContext list
         }
         val newestSnapshotKey = snapshotKeys.maxByOrNull { parseSnapshotSortKey(it) }
         if (newestSnapshotKey != null) {
@@ -114,7 +118,7 @@ class JournalSyncEngine(
                     objectKey = newestSnapshotKey
                 )) {
                     is CipherSiloResult.Success -> loaded.value
-                    is CipherSiloResult.Failure -> return loaded
+                    is CipherSiloResult.Failure -> return@withContext loaded
                 }
 
                 for (folderOp in snapDto.folders) {
@@ -155,7 +159,7 @@ class JournalSyncEngine(
         // 2. Discover & replay unseen journals deterministically.
         val journalKeys = when (val list = listAllKeys(CryptoConstants.JOURNALS_PREFIX)) {
             is CipherSiloResult.Success -> list.value
-            is CipherSiloResult.Failure -> return list
+            is CipherSiloResult.Failure -> return@withContext list
         }
         val parsedEntries = journalKeys.mapNotNull { parseJournalEntry(it) }
             .sortedWith(compareBy<JournalKeyEntry>({ it.seq }, { it.deviceId }))
@@ -174,7 +178,7 @@ class JournalSyncEngine(
                 objectKey = entry.key
             )) {
                 is CipherSiloResult.Success -> loaded.value
-                is CipherSiloResult.Failure -> return loaded
+                is CipherSiloResult.Failure -> return@withContext loaded
             }
 
             applyJournalOps(batch.ops)
@@ -202,7 +206,7 @@ class JournalSyncEngine(
             )
         }
 
-        return CipherSiloResult.Success(
+        CipherSiloResult.Success(
             PullSummary(
                 snapshotApplied = appliedSnapshotId,
                 journalsApplied = journalsApplied,
@@ -214,9 +218,9 @@ class JournalSyncEngine(
     /**
      * Flushes all queued local mutations into ONE encrypted journal object (never one per file).
      */
-    suspend fun flushPendingJournal(masterKey: MasterKey): CipherSiloResult<Long?> {
+    suspend fun flushPendingJournal(masterKey: MasterKey): CipherSiloResult<Long?> = withContext(ioDispatcher) {
         val pending = localStore.getPendingJournalOps()
-        if (pending.isEmpty()) return CipherSiloResult.Success(null)
+        if (pending.isEmpty()) return@withContext CipherSiloResult.Success(null)
 
         val ops = pending.map { json.decodeFromString<JournalOpDto>(it.payloadJson) }
         val prevWatermark = localStore.getWatermark(localDeviceId)
@@ -239,12 +243,12 @@ class JournalSyncEngine(
             compressGzip = true
         )) {
             is CipherSiloResult.Success -> enc.value
-            is CipherSiloResult.Failure -> return enc
+            is CipherSiloResult.Failure -> return@withContext enc
         }
 
         when (val put = storage.putObject(key, encrypted.size.toLong()) { ByteArrayInputStream(encrypted) }) {
             is CipherSiloResult.Success -> Unit
-            is CipherSiloResult.Failure -> return put
+            is CipherSiloResult.Failure -> return@withContext put
         }
 
         localStore.removePendingJournalOps(pending.map { it.opId })
@@ -256,7 +260,7 @@ class JournalSyncEngine(
                 lastSyncedAtEpochMs = now
             )
         )
-        return CipherSiloResult.Success(nextSeq)
+        CipherSiloResult.Success(nextSeq)
     }
 
     /** Writes a compacted encrypted snapshot if uncompacted journal count reaches [compactionThreshold]. */
@@ -271,7 +275,7 @@ class JournalSyncEngine(
     }
 
     /** Forces writing a compacted encrypted snapshot containing all folders, files, tombstones, and watermarks. */
-    suspend fun writeSnapshot(masterKey: MasterKey): CipherSiloResult<String> {
+    suspend fun writeSnapshot(masterKey: MasterKey): CipherSiloResult<String> = withContext(ioDispatcher) {
         val now = clockEpochMs()
         val snapshotKey = CryptoConstants.snapshotObjectKey(now, localDeviceId)
         val snapshotId = snapshotKey.removePrefix(CryptoConstants.SNAPSHOTS_PREFIX).removeSuffix(".enc")
@@ -297,12 +301,12 @@ class JournalSyncEngine(
             compressGzip = true
         )) {
             is CipherSiloResult.Success -> enc.value
-            is CipherSiloResult.Failure -> return enc
+            is CipherSiloResult.Failure -> return@withContext enc
         }
 
         when (val put = storage.putObject(snapshotKey, encrypted.size.toLong()) { ByteArrayInputStream(encrypted) }) {
             is CipherSiloResult.Success -> Unit
-            is CipherSiloResult.Failure -> return put
+            is CipherSiloResult.Failure -> return@withContext put
         }
 
         val selfWm = localStore.getWatermark(localDeviceId)
@@ -314,7 +318,7 @@ class JournalSyncEngine(
                 lastSyncedAtEpochMs = now
             )
         )
-        return CipherSiloResult.Success(snapshotKey)
+        CipherSiloResult.Success(snapshotKey)
     }
 
     /** Full sync cycle: Pull first -> Flush batched local journal -> Compact if threshold reached. */
@@ -342,15 +346,15 @@ class JournalSyncEngine(
     }
 
     /** Disaster recovery: clears local index caches and hydrates completely from remote snapshots + journals. */
-    suspend fun rebuildLocalIndexFromBucket(masterKey: MasterKey): CipherSiloResult<PullSummary> {
+    suspend fun rebuildLocalIndexFromBucket(masterKey: MasterKey): CipherSiloResult<PullSummary> = withContext(ioDispatcher) {
         localStore.clearIndexForRebuild()
-        return pullRemoteChanges(masterKey)
+        pullRemoteChanges(masterKey)
     }
 
     suspend fun publishDeviceProfile(
         masterKey: MasterKey,
         profile: DeviceProfile
-    ): CipherSiloResult<Unit> {
+    ): CipherSiloResult<Unit> = withContext(ioDispatcher) {
         val key = CryptoConstants.deviceProfileObjectKey(profile.deviceId)
         val encrypted = when (val enc = crypto.encryptManifestRecord(
             masterKey = masterKey,
@@ -360,9 +364,9 @@ class JournalSyncEngine(
             compressGzip = true
         )) {
             is CipherSiloResult.Success -> enc.value
-            is CipherSiloResult.Failure -> return enc
+            is CipherSiloResult.Failure -> return@withContext enc
         }
-        return when (val put = storage.putObject(key, encrypted.size.toLong()) { ByteArrayInputStream(encrypted) }) {
+        when (val put = storage.putObject(key, encrypted.size.toLong()) { ByteArrayInputStream(encrypted) }) {
             is CipherSiloResult.Success -> {
                 localStore.upsertDeviceProfile(profile)
                 CipherSiloResult.Success(Unit)
@@ -371,10 +375,10 @@ class JournalSyncEngine(
         }
     }
 
-    suspend fun pullDeviceProfiles(masterKey: MasterKey): CipherSiloResult<List<DeviceProfile>> {
+    suspend fun pullDeviceProfiles(masterKey: MasterKey): CipherSiloResult<List<DeviceProfile>> = withContext(ioDispatcher) {
         val keys = when (val list = listAllKeys(CryptoConstants.DEVICES_PREFIX)) {
             is CipherSiloResult.Success -> list.value
-            is CipherSiloResult.Failure -> return list
+            is CipherSiloResult.Failure -> return@withContext list
         }
         val profiles = mutableListOf<DeviceProfile>()
         for (key in keys) {
@@ -384,13 +388,13 @@ class JournalSyncEngine(
                 objectKey = key
             )) {
                 is CipherSiloResult.Success -> loaded.value
-                is CipherSiloResult.Failure -> return loaded
+                is CipherSiloResult.Failure -> return@withContext loaded
             }
             val domain = dto.toDomain()
             localStore.upsertDeviceProfile(domain)
             profiles.add(domain)
         }
-        return CipherSiloResult.Success(profiles)
+        CipherSiloResult.Success(profiles)
     }
 
     private suspend fun applyJournalOps(ops: List<JournalOpDto>) {
@@ -414,16 +418,16 @@ class JournalSyncEngine(
         masterKey: MasterKey,
         recordType: ManifestRecordType,
         objectKey: String
-    ): CipherSiloResult<T> {
+    ): CipherSiloResult<T> = withContext(ioDispatcher) {
         val raw = when (val get = storage.getObject(objectKey)) {
             is CipherSiloResult.Success -> get.value.use { it.readBytes() }
-            is CipherSiloResult.Failure -> return get
+            is CipherSiloResult.Failure -> return@withContext get
         }
         val decryptedJson = when (val dec = crypto.decryptManifestRecord(masterKey, recordType, objectKey, raw)) {
             is CipherSiloResult.Success -> dec.value
-            is CipherSiloResult.Failure -> return dec
+            is CipherSiloResult.Failure -> return@withContext dec
         }
-        return try {
+        try {
             CipherSiloResult.Success(json.decodeFromString<T>(decryptedJson))
         } catch (t: Throwable) {
             CipherSiloResult.Failure(

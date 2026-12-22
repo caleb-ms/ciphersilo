@@ -1,12 +1,8 @@
 package com.calebms.ciphersilo.core.sync
 
 import android.app.ForegroundServiceStartNotAllowedException
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.Context
-import android.content.pm.ServiceInfo
 import android.os.Build
-import androidx.core.app.NotificationCompat
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -17,6 +13,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.calebms.ciphersilo.core.model.CipherSiloError
 import com.calebms.ciphersilo.core.model.CipherSiloResult
 import com.calebms.ciphersilo.core.model.NetworkConstraint
 import com.calebms.ciphersilo.core.model.SyncPreferences
@@ -29,10 +26,16 @@ import java.util.concurrent.TimeUnit
  */
 object BackupWorkerRegistry {
     @Volatile
-    var runner: (suspend () -> CipherSiloResult<BackupCycleReport>)? = null
+    var runner: (suspend (onProgress: suspend (UploadProgressUpdate) -> Unit) -> CipherSiloResult<BackupCycleReport>)? = null
 
     @Volatile
     var onWorkerStopped: (suspend () -> Unit)? = null
+
+    @Volatile
+    var onPauseAction: (suspend () -> Unit)? = null
+
+    @Volatile
+    var onCancelAction: (suspend () -> Unit)? = null
 }
 
 class AutoBackupWorker(
@@ -40,68 +43,115 @@ class AutoBackupWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
-    override suspend fun getForegroundInfo(): ForegroundInfo =
-        createForegroundInfo("Encrypting & syncing backups...")
+    private val progressThrottle = NotificationProgressThrottle()
+
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        CipherSiloNotificationHelper.ensureChannels(applicationContext)
+        val notification = CipherSiloNotificationHelper.buildUploadScanningNotification(applicationContext)
+        return CipherSiloNotificationHelper.toForegroundInfo(NOTIFICATION_ID, notification)
+    }
 
     override suspend fun doWork(): Result {
         val activeRunner = BackupWorkerRegistry.runner ?: return Result.success()
-        trySetForeground()
+        CipherSiloNotificationHelper.ensureChannels(applicationContext)
+        val initialNotification = CipherSiloNotificationHelper.buildUploadScanningNotification(applicationContext)
+        val isForeground = trySetForeground(initialNotification)
+        if (!isForeground) {
+            CipherSiloNotificationHelper.notifySafely(applicationContext, NOTIFICATION_ID, initialNotification)
+        }
+
         return try {
-            when (activeRunner()) {
-                is CipherSiloResult.Success -> Result.success()
-                is CipherSiloResult.Failure -> Result.retry()
+            val result = activeRunner { update ->
+                val notification = if (update.indeterminate || update.totalItems <= 0) {
+                    if (progressThrottle.shouldEmit("scan:${update.phase}", 0, force = false)) {
+                        CipherSiloNotificationHelper.buildUploadScanningNotification(applicationContext, update.phase)
+                    } else {
+                        null
+                    }
+                } else {
+                    val pct = NotificationPolicy.computePercent(update.bytesTransferred, update.totalBytes)
+                    val key = "${update.itemIndex}/${update.totalItems}:${update.displayName}"
+                    if (progressThrottle.shouldEmit(key, pct)) {
+                        CipherSiloNotificationHelper.buildUploadProgressNotification(
+                            context = applicationContext,
+                            currentIndex = update.itemIndex,
+                            totalItems = update.totalItems,
+                            displayName = update.displayName,
+                            bytesTransferred = update.bytesTransferred,
+                            totalBytes = update.totalBytes
+                        )
+                    } else {
+                        null
+                    }
+                }
+                if (notification != null) {
+                    CipherSiloNotificationHelper.notifySafely(applicationContext, NOTIFICATION_ID, notification)
+                }
+            }
+
+            when (result) {
+                is CipherSiloResult.Success -> {
+                    val report = result.value
+                    if (!report.wasPaused) {
+                        if (report.failedCount > 0) {
+                            CipherSiloNotificationHelper.notifyBackupFailed(
+                                context = applicationContext,
+                                failedCount = report.failedCount,
+                                errorSummary = null
+                            )
+                        } else if (NotificationPolicy.shouldPostBackupCompletionAlert(report.uploadedCount, report.failedCount)) {
+                            CipherSiloNotificationHelper.notifyBackupComplete(
+                                context = applicationContext,
+                                uploadedCount = report.uploadedCount
+                            )
+                        }
+                    }
+                    Result.success()
+                }
+                is CipherSiloResult.Failure -> {
+                    val err = result.error
+                    if (err !is CipherSiloError.SyncError.SyncAlreadyRunning &&
+                        err !is CipherSiloError.NetworkError.ConstraintNotMet
+                    ) {
+                        CipherSiloNotificationHelper.notifyBackupFailed(
+                            context = applicationContext,
+                            failedCount = 1,
+                            errorSummary = err.message
+                        )
+                    }
+                    Result.retry()
+                }
             }
         } catch (cancel: CancellationException) {
             throw cancel
         } finally {
+            CipherSiloNotificationHelper.cancelSafely(applicationContext, NOTIFICATION_ID)
             runCatching { BackupWorkerRegistry.onWorkerStopped?.invoke() }
         }
     }
 
-    private suspend fun trySetForeground() {
-        try {
-            setForeground(getForegroundInfo())
+    private suspend fun trySetForeground(notification: android.app.Notification): Boolean {
+        return try {
+            setForeground(CipherSiloNotificationHelper.toForegroundInfo(NOTIFICATION_ID, notification))
+            true
         } catch (_: SecurityException) {
-            // Gracefully fall back to non-foreground WorkManager execution.
+            false
         } catch (_: IllegalArgumentException) {
-            // Guard against OEM / API 36 foregroundServiceType mismatch.
+            false
         } catch (_: IllegalStateException) {
-            // Worker may not be allowed to enter foreground from background state.
+            false
         } catch (t: Throwable) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && t is ForegroundServiceStartNotAllowedException) {
-                return
+                return false
             }
             if (t is CancellationException) throw t
-        }
-    }
-
-    private fun createForegroundInfo(text: String): ForegroundInfo {
-        val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "CipherSilo Sync",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            manager.createNotificationChannel(channel)
-        }
-        val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
-            .setContentTitle("CipherSilo Backup")
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setOngoing(true)
-            .build()
-
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ForegroundInfo(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            ForegroundInfo(NOTIFICATION_ID, notification)
+            false
         }
     }
 
     companion object {
-        const val CHANNEL_ID = "ciphersilo_sync"
-        const val NOTIFICATION_ID = 41001
+        const val CHANNEL_ID = CipherSiloNotificationHelper.CHANNEL_ACTIVE_TRANSFERS
+        const val NOTIFICATION_ID = CipherSiloNotificationHelper.UPLOAD_PROGRESS_ID
     }
 }
 
