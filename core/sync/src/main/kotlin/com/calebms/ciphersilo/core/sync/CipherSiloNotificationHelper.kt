@@ -15,6 +15,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.work.ForegroundInfo
+import com.calebms.ciphersilo.core.model.CipherSiloError
+import com.calebms.ciphersilo.core.model.CipherSiloResult
 import java.util.Locale
 
 /**
@@ -92,7 +94,9 @@ class NotificationProgressThrottle(
  * the lock screen.
  */
 object CipherSiloNotificationHelper {
-    const val CHANNEL_ACTIVE_TRANSFERS = "ciphersilo_active_transfers"
+    const val LEGACY_SYNC_CHANNEL_ID = "ciphersilo_sync"
+    const val LEGACY_ACTIVE_CHANNEL_ID = "ciphersilo_active_transfers"
+    const val CHANNEL_ACTIVE_TRANSFERS = "ciphersilo_active_transfers_v2"
     const val CHANNEL_TRANSFER_ALERTS = "ciphersilo_transfer_alerts"
 
     const val UPLOAD_PROGRESS_ID = 41001
@@ -104,12 +108,19 @@ object CipherSiloNotificationHelper {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
+        // Remove obsolete legacy channels so users only see two clean categories in Settings.
+        runCatching { manager.deleteNotificationChannel(LEGACY_SYNC_CHANNEL_ID) }
+        runCatching { manager.deleteNotificationChannel(LEGACY_ACTIVE_CHANNEL_ID) }
+
+        // IMPORTANCE_DEFAULT ensures OxygenOS / Android 16 shows ongoing transfers in the main
+        // shade and status bar instead of burying them silently; setSound(null, null) + no
+        // vibration + setOnlyAlertOnce(true) keeps progress updates completely quiet.
         val activeChannel = NotificationChannel(
             CHANNEL_ACTIVE_TRANSFERS,
             "Active Transfers",
-            NotificationManager.IMPORTANCE_LOW
+            NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
-            description = "Silent ongoing progress for encrypted backups and downloads."
+            description = "Quiet ongoing progress for encrypted backups and downloads."
             setSound(null, null)
             enableVibration(false)
             setShowBadge(false)
@@ -125,6 +136,72 @@ object CipherSiloNotificationHelper {
 
         manager.createNotificationChannel(activeChannel)
         manager.createNotificationChannel(alertsChannel)
+    }
+
+    /**
+     * Runs a backup cycle (manual or background) while posting throttled progress notifications,
+     * Pause/Cancel actions, and privacy-safe completion/failure alerts.
+     */
+    suspend fun runBackupWithNotifications(
+        context: Context,
+        runner: suspend (onProgress: suspend (UploadProgressUpdate) -> Unit) -> CipherSiloResult<BackupCycleReport>
+    ): CipherSiloResult<BackupCycleReport> {
+        ensureChannels(context)
+        val progressThrottle = NotificationProgressThrottle()
+        val initial = buildUploadScanningNotification(context)
+        notifySafely(context, UPLOAD_PROGRESS_ID, initial)
+        return try {
+            val result = runner { update ->
+                val notification = if (update.indeterminate || update.totalItems <= 0) {
+                    if (progressThrottle.shouldEmit("scan:${update.phase}", 0, force = false)) {
+                        buildUploadScanningNotification(context, update.phase)
+                    } else {
+                        null
+                    }
+                } else {
+                    val pct = NotificationPolicy.computePercent(update.bytesTransferred, update.totalBytes)
+                    val key = "${update.itemIndex}/${update.totalItems}:${update.displayName}"
+                    if (progressThrottle.shouldEmit(key, pct)) {
+                        buildUploadProgressNotification(
+                            context = context,
+                            currentIndex = update.itemIndex,
+                            totalItems = update.totalItems,
+                            displayName = update.displayName,
+                            bytesTransferred = update.bytesTransferred,
+                            totalBytes = update.totalBytes
+                        )
+                    } else {
+                        null
+                    }
+                }
+                if (notification != null) {
+                    notifySafely(context, UPLOAD_PROGRESS_ID, notification)
+                }
+            }
+            when (result) {
+                is CipherSiloResult.Success -> {
+                    val report = result.value
+                    if (!report.wasPaused) {
+                        if (report.failedCount > 0) {
+                            notifyBackupFailed(context, report.failedCount, errorSummary = null)
+                        } else if (NotificationPolicy.shouldPostBackupCompletionAlert(report.uploadedCount, report.failedCount)) {
+                            notifyBackupComplete(context, report.uploadedCount)
+                        }
+                    }
+                }
+                is CipherSiloResult.Failure -> {
+                    val err = result.error
+                    if (err !is CipherSiloError.SyncError.SyncAlreadyRunning &&
+                        err !is CipherSiloError.NetworkError.ConstraintNotMet
+                    ) {
+                        notifyBackupFailed(context, failedCount = 1, errorSummary = err.message)
+                    }
+                }
+            }
+            result
+        } finally {
+            cancelSafely(context, UPLOAD_PROGRESS_ID)
+        }
     }
 
     fun canPostNotifications(context: Context): Boolean {

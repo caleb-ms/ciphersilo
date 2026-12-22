@@ -29,6 +29,7 @@ import com.calebms.ciphersilo.core.sync.AndroidThumbnailGenerator
 import com.calebms.ciphersilo.core.sync.BackupPipelineEngine
 import com.calebms.ciphersilo.core.sync.BackupWorkScheduler
 import com.calebms.ciphersilo.core.sync.BackupWorkerRegistry
+import com.calebms.ciphersilo.core.sync.CipherSiloNotificationHelper
 import com.calebms.ciphersilo.core.sync.DefaultVaultRepository
 import com.calebms.ciphersilo.core.sync.DownloadPipelineEngine
 import com.calebms.ciphersilo.core.sync.DownloadWorkerRegistry
@@ -362,7 +363,10 @@ class AppContainer(context: Context) {
             reconciliationEngine = reconciliationEngine,
             downloadPipeline = downloadPipeline,
             onDownloadQueueChanged = { workScheduler.enqueueDownloads() },
-            onPauseSyncRequested = { workScheduler.cancelImmediateSync() }
+            onPauseSyncRequested = { workScheduler.cancelImmediateSync() },
+            runManualBackupCycle = { runner ->
+                CipherSiloNotificationHelper.runBackupWithNotifications(appContext, runner)
+            }
         )
         val cloudThumbnailSource = EncryptedCloudThumbnailManager(
             cacheDir = thumbCacheDir,

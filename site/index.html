@@ -3,78 +3,583 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CipherSilo — Zero-Server Encrypted Android Backup</title>
-  <meta name="description" content="Open-source, zero-server, client-side encrypted Android backup app for Cloudflare R2, AWS S3, Backblaze B2, and MinIO." />
+  <title>CipherSilo — Zero-Knowledge Encrypted Android Backups</title>
+  <meta name="description" content="Zero-server, open-source, client-side encrypted Android backup app. Bring your own Backblaze B2, Cloudflare R2, AWS S3, or MinIO bucket." />
+  <meta property="og:title" content="CipherSilo — Zero-Knowledge Encrypted Backups" />
+  <meta property="og:description" content="Your Bucket. Your Keys. Encrypt files on your phone with XChaCha20-Poly1305 and back up directly to your own S3-compatible bucket." />
+  <meta property="og:url" content="https://ciphersilo.calebms.com/" />
+  <meta property="og:type" content="website" />
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
   <link rel="stylesheet" href="/styles.css" />
+  <script defer src="/site.js"></script>
 </head>
 <body>
-  <header>
-    <nav>
-      <a class="brand" href="/">CipherSilo</a>
-      <a href="/setup/">Setup</a>
-      <a href="/crypto/">Crypto Spec</a>
-      <a href="/privacy/">Privacy</a>
-      <a href="https://github.com/caleb-ms/ciphersilo">GitHub</a>
-    </nav>
+  <header class="site-header">
+    <div class="nav-shell">
+      <a class="brand" href="/">
+        <img src="/assets/favicon.svg" alt="" width="28" height="28" />
+        <span>CipherSilo</span>
+      </a>
+      <nav class="nav-links" id="nav-links" aria-label="Primary">
+        <a href="/#features">Features</a>
+        <a href="/#how-it-works">How It Works</a>
+        <a href="/#pricing">Pricing</a>
+        <a href="/setup/">Setup Guides</a>
+        <a href="/disclaimer/">Disclaimer</a>
+        <a href="/privacy/">Privacy</a>
+        <a href="https://github.com/caleb-ms/ciphersilo">GitHub</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle theme">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"></path>
+          </svg>
+        </button>
+        <button class="icon-btn menu-btn" id="menu-toggle" type="button" aria-label="Toggle menu" aria-expanded="false" aria-controls="nav-links">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
   </header>
 
   <main>
-    <h1>Your phone backups. Your keys. Your bucket.</h1>
-    <p class="subtitle">
-      CipherSilo is an open-source, zero-server Android backup app that encrypts files on your
-      device and uploads opaque blobs straight to your own S3-compatible bucket.
-    </p>
+    <!-- Hero -->
+    <section class="hero">
+      <span class="eyebrow">Open Source &bull; Zero Developer Servers &bull; MIT</span>
+      <h1>Zero-Knowledge Encrypted Backups. Your Bucket. Your Keys.</h1>
+      <p class="lead">
+        CipherSilo encrypts your photos, videos, and files directly on your Android device in
+        <code>4 MiB</code> chunks and uploads opaque blobs straight to your own S3-compatible bucket.
+        No accounts. No subscriptions. No middleman.
+      </p>
 
-    <div class="cta-row">
-      <a class="btn btn-primary" href="https://github.com/caleb-ms/ciphersilo/releases">Download FOSS APK</a>
-      <a class="btn btn-secondary" href="/setup/">Bucket Setup Guide</a>
-    </div>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/caleb-ms/ciphersilo/releases/latest">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"></path>
+          </svg>
+          Download APK (GitHub Releases)
+        </a>
+        <span class="btn btn-disabled" aria-disabled="true">
+          Google Play
+          <span class="pill-soon">Coming Soon</span>
+        </span>
+      </div>
 
-    <div class="grid">
-      <section class="card">
-        <h2>Zero Developer Servers</h2>
-        <p>No accounts, no relays, no telemetry. Bytes travel strictly between your phone and your storage bucket.</p>
-      </section>
-      <section class="card">
-        <h2>Zero-Knowledge Encryption</h2>
-        <p><code>4 MiB</code> XChaCha20-Poly1305 chunks, Argon2id key derivation, BLAKE3 hashing, and a 24-word BIP39 recovery key.</p>
-      </section>
-      <section class="card">
-        <h2>Bring Your Own Bucket</h2>
-        <p>Works with Cloudflare R2, AWS S3, Backblaze B2, and self-hosted Custom S3 / MinIO endpoints.</p>
-      </section>
-    </div>
+      <p class="hero-tertiary">
+        Prefer to inspect or build it yourself?
+        <a href="https://github.com/caleb-ms/ciphersilo">View Source on GitHub &rarr;</a>
+      </p>
 
-    <section class="card">
-      <h2>Choose Your Build</h2>
-      <div class="grid">
-        <div>
-          <span class="badge">Google Play Flavor</span>
-          <h3><code>play</code></h3>
-          <p>Uses MediaStore &amp; Storage Access Framework (SAF). Strictly omits <code>MANAGE_EXTERNAL_STORAGE</code> for Play Store compliance.</p>
-        </div>
-        <div>
-          <span class="badge">FOSS Flavor</span>
-          <h3><code>foss</code></h3>
-          <p>100% Play-Services-free APK distributed via <a href="https://github.com/caleb-ms/ciphersilo/releases">GitHub Releases</a> with SHA-256 checksums and optional full-filesystem backup (e.g., <code>Downloads/</code>).</p>
-        </div>
+      <div class="hero-meta">
+        <span>&#128274; XChaCha20-Poly1305 + Argon2id</span>
+        <span>&#128230; Dual flavor: Play &amp; GMS-free FOSS</span>
+        <span>&#9989; Verified live on Backblaze B2 &amp; Cloudflare R2</span>
       </div>
     </section>
 
-    <section class="card">
-      <h2>Architecture &amp; Links</h2>
-      <ul>
-        <li><a href="/setup/">Provider setup guides</a> (R2, AWS S3, Backblaze B2, MinIO)</li>
-        <li><a href="/crypto/">Cryptographic specification &amp; threat model</a></li>
-        <li><a href="/privacy/">Privacy Policy</a> (Google Play compliance URL)</li>
-        <li><a href="https://github.com/caleb-ms/ciphersilo/releases">GitHub Releases &amp; SHA-256 checksums</a></li>
-        <li><a href="https://github.com/caleb-ms/ciphersilo">Source code (MIT License)</a></li>
-      </ul>
+    <!-- App Screenshot Showcase -->
+    <section class="section" id="screenshots">
+      <div class="section-header">
+        <span class="eyebrow">Inside the App</span>
+        <h2>Built for Calm, Private Backups</h2>
+        <p class="subtitle">
+          Material 3 interface with encrypted cloud thumbnails, zero-disk video streaming,
+          independent download queues, and full dark-mode support.
+        </p>
+      </div>
+
+      <div class="phones-scroll" role="region" aria-label="App screenshots">
+        <figure class="phone-figure">
+          <div class="phone-frame">
+            <div class="phone-notch" aria-hidden="true"></div>
+            <div class="phone-screen">
+              <img src="/assets/screenshots/dashboard.png" alt="CipherSilo Dashboard screen" />
+              <div class="phone-fallback" aria-hidden="true">
+                <div class="mock-title">Dashboard</div>
+                <div class="mock-card">
+                  <div class="mock-row"><strong>Up to date</strong><span class="mock-pill">Encrypted</span></div>
+                  <div class="mock-muted">Last sync · 2 min ago · Wi-Fi</div>
+                  <div class="mock-bar"><span style="width: 100%"></span></div>
+                </div>
+                <div class="mock-card">
+                  <div class="mock-row"><strong>Storage Used</strong><span>142.4 GB</span></div>
+                  <div class="mock-muted">Class A: 412 · Class B: 1,284 · Local estimate</div>
+                </div>
+                <div class="mock-card">
+                  <strong>Recent Transfers</strong>
+                  <div class="mock-row"><span class="mock-muted">IMG_4821.jpg</span><span>Done</span></div>
+                  <div class="mock-row"><span class="mock-muted">VID_0192.mp4</span><span>Done</span></div>
+                </div>
+                <div class="mock-btn">Sync Now</div>
+              </div>
+            </div>
+          </div>
+          <figcaption class="phone-caption">Dashboard &amp; Usage</figcaption>
+        </figure>
+
+        <figure class="phone-figure">
+          <div class="phone-frame">
+            <div class="phone-notch" aria-hidden="true"></div>
+            <div class="phone-screen">
+              <img src="/assets/screenshots/vault.png" alt="CipherSilo Encrypted Vault screen" />
+              <div class="phone-fallback" aria-hidden="true">
+                <div class="mock-title">Encrypted Vault</div>
+                <div class="mock-input"><span>Search encrypted files…</span><span>&#128269;</span></div>
+                <div class="mock-card">
+                  <div class="mock-row"><strong>Main</strong><span class="mock-muted">1,842 items</span></div>
+                  <div class="mock-muted">Camera · Documents · Trips</div>
+                </div>
+                <div class="mock-grid-thumbs">
+                  <div class="mock-thumb"></div><div class="mock-thumb alt"></div><div class="mock-thumb"></div>
+                  <div class="mock-thumb alt"></div><div class="mock-thumb"></div><div class="mock-thumb alt"></div>
+                  <div class="mock-thumb"></div><div class="mock-thumb alt"></div><div class="mock-thumb"></div>
+                </div>
+                <div class="mock-muted" style="text-align:center">Encrypted thumbnails &amp; 4 MiB streaming</div>
+              </div>
+            </div>
+          </div>
+          <figcaption class="phone-caption">Encrypted Vault</figcaption>
+        </figure>
+
+        <figure class="phone-figure">
+          <div class="phone-frame">
+            <div class="phone-notch" aria-hidden="true"></div>
+            <div class="phone-screen">
+              <img src="/assets/screenshots/rules.png" alt="CipherSilo Backup Rules screen" />
+              <div class="phone-fallback" aria-hidden="true">
+                <div class="mock-title">Backup Rules</div>
+                <div class="mock-card">
+                  <div class="mock-row"><strong>Camera</strong><span class="mock-pill">ON</span></div>
+                  <div class="mock-muted">DCIM/Camera &rarr; Main · Videos ON</div>
+                </div>
+                <div class="mock-card">
+                  <div class="mock-row"><strong>Screenshots</strong><span class="mock-muted">OFF</span></div>
+                  <div class="mock-muted">Pictures/Screenshots</div>
+                </div>
+                <div class="mock-card">
+                  <div class="mock-row"><strong>Work PDFs (SAF)</strong><span class="mock-pill">ON</span></div>
+                  <div class="mock-muted">Custom folder &rarr; Documents</div>
+                </div>
+                <div class="mock-card">
+                  <div class="mock-row"><strong>Wi-Fi Only</strong><span class="mock-pill">ON</span></div>
+                  <div class="mock-muted">Every 6 hours · Battery safe</div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <figcaption class="phone-caption">Backup Rules</figcaption>
+        </figure>
+
+        <figure class="phone-figure">
+          <div class="phone-frame">
+            <div class="phone-notch" aria-hidden="true"></div>
+            <div class="phone-screen">
+              <img src="/assets/screenshots/onboarding-dark.png" alt="CipherSilo Dark Mode Vault Unlock screen" />
+              <div class="phone-fallback dark-mock" aria-hidden="true">
+                <div class="mock-title" style="margin-top:16px">Vault Locked</div>
+                <div class="mock-muted">Backblaze B2 · my-vault (eu-central-003)</div>
+                <div class="mock-card" style="margin-top:8px">
+                  <div class="mock-row"><strong>Biometric Unlock</strong><span class="mock-pill">Ready</span></div>
+                  <div class="mock-muted">Android Keystore protected</div>
+                </div>
+                <div class="mock-input"><span>Vault Passphrase</span><span>&#128065;</span></div>
+                <div class="mock-muted">Or use 24-word BIP39 recovery key</div>
+                <div class="mock-btn">Unlock Vault</div>
+              </div>
+            </div>
+          </div>
+          <figcaption class="phone-caption">Vault Lock · Dark Mode</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- Why Trust CipherSilo? -->
+    <section class="section" id="features">
+      <div class="section-header">
+        <span class="eyebrow">Why Trust CipherSilo?</span>
+        <h2>Designed So You Never Have to Trust Us</h2>
+        <p class="subtitle">
+          Every key stays on your device. Every file is encrypted before it hits the network.
+          There is no CipherSilo account, database, or server to hack.
+        </p>
+      </div>
+
+      <div class="grid-3">
+        <article class="card">
+          <div class="icon-chip" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="11" width="18" height="11" rx="2"></rect>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+            </svg>
+          </div>
+          <h3>Zero-Knowledge Encryption</h3>
+          <p>
+            <code>4 MiB</code> XChaCha20-Poly1305 chunks + Argon2id + 24-word BIP39 recovery key.
+            Neither we nor your storage provider can read files, thumbnails, or folder names.
+          </p>
+        </article>
+
+        <article class="card">
+          <div class="icon-chip" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="16 18 22 12 16 6"></polyline>
+              <polyline points="8 6 2 12 8 18"></polyline>
+            </svg>
+          </div>
+          <h3>100% Open Source (MIT)</h3>
+          <p>
+            Audit every line on GitHub. Dual-flavor builds ensure the <code>foss</code> APK is
+            100% free of Google Play Services and GMS dependencies.
+          </p>
+        </article>
+
+        <article class="card">
+          <div class="icon-chip" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9"></circle>
+              <path d="m9 12 2 2 4-4"></path>
+            </svg>
+          </div>
+          <h3>Free, No Ads, No Telemetry</h3>
+          <p>
+            No accounts, no subscriptions, no trackers, and zero developer backend servers.
+            CipherSilo talks strictly to the bucket you configure.
+          </p>
+        </article>
+
+        <article class="card">
+          <div class="icon-chip" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="12" y1="1" x2="12" y2="23"></line>
+              <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>
+            </svg>
+          </div>
+          <h3>Direct-to-Provider Pricing</h3>
+          <p>
+            Pay your cloud provider directly—often pennies per month. Backblaze B2 starts around
+            <strong>$6.95/TB-month</strong>, and Cloudflare R2 includes 10 GB free.
+          </p>
+        </article>
+
+        <article class="card">
+          <div class="icon-chip" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+          </div>
+          <h3>Total Control &amp; Portability</h3>
+          <p>
+            Move providers anytime, delete data directly in your bucket, and rely on a frozen,
+            documented wire format designed for future desktop clients.
+          </p>
+        </article>
+
+        <article class="card">
+          <div class="icon-chip" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            </svg>
+          </div>
+          <h3>Privacy-First Android Design</h3>
+          <p>
+            Android Keystore-encrypted local keys, optional Biometric lock, <code>FLAG_SECURE</code>
+            viewer option, lock-screen redacted notifications, and <code>allowBackup="false"</code>.
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <!-- How It Works -->
+    <section class="section" id="how-it-works">
+      <div class="section-header">
+        <span class="eyebrow">How It Works</span>
+        <h2>From Phone to Private Encrypted Vault in 4 Steps</h2>
+      </div>
+
+      <div class="grid-4">
+        <article class="card">
+          <span class="step-num">1</span>
+          <h3>Pick a Private Bucket</h3>
+          <p>Create a private S3-compatible bucket on Backblaze B2, Cloudflare R2, AWS S3, or your own MinIO server.</p>
+        </article>
+        <article class="card">
+          <span class="step-num">2</span>
+          <h3>Connect Scoped Keys</h3>
+          <p>Generate a read/write API key scoped strictly to that bucket and enter it directly on your phone.</p>
+        </article>
+        <article class="card">
+          <span class="step-num">3</span>
+          <h3>Encrypt &amp; Upload</h3>
+          <p>CipherSilo encrypts locally in <code>4 MiB</code> XChaCha20-Poly1305 chunks with streaming BLAKE3 hashing and uploads straight to your bucket.</p>
+        </article>
+        <article class="card">
+          <span class="step-num">4</span>
+          <h3>Restore Anytime</h3>
+          <p>Connect a new phone to the same bucket and hydrate your entire vault using your Passphrase or 24-word Recovery Key.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Supported Providers -->
+    <section class="section" id="providers">
+      <div class="section-header">
+        <span class="eyebrow">Bring Your Own Bucket</span>
+        <h2>Supported S3-Compatible Providers</h2>
+        <p class="subtitle">
+          Lock-free per-device journals avoid conditional writes (<code>If-Match</code> / <code>If-None-Match</code>),
+          so CipherSilo works cleanly across S3-compatible providers.
+        </p>
+      </div>
+
+      <div class="grid-2">
+        <article class="card provider-card">
+          <div class="provider-top">
+            <h3>Backblaze B2</h3>
+            <span class="badge badge-verified">&#10003; Verified Live (Android 16)</span>
+          </div>
+          <div class="provider-price-line">$6.95 <span>/ TB-month · Best $/TB for personal backups</span></div>
+          <p>10 GB free forever, free API calls, and free download egress up to 3&times; stored volume.</p>
+          <p><a href="/setup/#b2">Backblaze B2 setup guide &rarr;</a></p>
+        </article>
+
+        <article class="card provider-card">
+          <div class="provider-top">
+            <h3>Cloudflare R2</h3>
+            <span class="badge badge-verified">&#10003; Verified Live (Android 16)</span>
+          </div>
+          <div class="provider-price-line">$15.00 <span>/ TB-month · Free 10 GB &amp; $0 egress</span></div>
+          <p>Ideal for frequent browsing, streaming, or full multi-device restores with zero egress bills.</p>
+          <p><a href="/setup/#r2">Cloudflare R2 setup guide &rarr;</a></p>
+        </article>
+
+        <article class="card provider-card">
+          <div class="provider-top">
+            <h3>AWS S3 Standard</h3>
+            <span class="badge badge-pending">Supported · Live test pending</span>
+          </div>
+          <div class="provider-price-line">$23.00 <span>/ TB-month · <code>us-east-1</code> reference rate</span></div>
+          <p>Supported via region preset, SigV4 virtual-hosted endpoints, <code>Content-MD5</code> batch deletes, and scoped IAM guide.</p>
+          <p><a href="/setup/#s3">AWS S3 setup guide &rarr;</a></p>
+        </article>
+
+        <article class="card provider-card">
+          <div class="provider-top">
+            <h3>Custom S3 / MinIO</h3>
+            <span class="badge badge-neutral">Self-Hosted Compatible</span>
+          </div>
+          <div class="provider-price-line">$0.00 <span>cloud fee · Your own server &amp; drives</span></div>
+          <p>Works with self-hosted MinIO, Ceph RGW, Wasabi, and other S3-compatible servers. Path-style or virtual-hosted.</p>
+          <p><a href="/setup/#minio">Custom S3 / MinIO guide &rarr;</a></p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Price Comparison Table & 1 TB Savings Calculator -->
+    <section class="section" id="pricing">
+      <div class="section-header">
+        <span class="eyebrow">Cost Comparison</span>
+        <h2>How Much Does 1 TB Cost — And How Much You Save</h2>
+        <p class="subtitle">
+          Compare list storage rates per <strong>1 TB (1,000 GB)</strong> and see the real monthly
+          and yearly savings when choosing one provider over another.
+        </p>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Provider</th>
+              <th>Rate / GB</th>
+              <th>1 TB / Month</th>
+              <th>1 TB / Year</th>
+              <th>Free Tier &amp; Egress</th>
+              <th>Savings per 1 TB</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="row-highlight">
+              <td>
+                <strong>Backblaze B2</strong><br />
+                <span class="badge badge-verified" style="margin-top:4px">Lowest Cloud $/TB</span>
+              </td>
+              <td class="price-mono">$0.00695</td>
+              <td class="price-mono">$6.95/mo</td>
+              <td class="price-mono">$83.40/yr</td>
+              <td>10 GB free · Free egress up to 3&times; stored (then $0.01/GB)</td>
+              <td>
+                <span class="savings-positive">Save $8.05/mo ($96.60/yr)</span> vs. R2<br />
+                <span class="savings-positive">Save $16.05/mo ($192.60/yr)</span> vs. AWS S3
+              </td>
+            </tr>
+            <tr>
+              <td>
+                <strong>Cloudflare R2</strong><br />
+                <span class="badge badge-verified" style="margin-top:4px">$0 Egress</span>
+              </td>
+              <td class="price-mono">$0.015</td>
+              <td class="price-mono">$15.00/mo</td>
+              <td class="price-mono">$180.00/yr</td>
+              <td>10 GB free · <strong>Unlimited $0 egress</strong> worldwide</td>
+              <td>
+                <span class="savings-positive">Save $8.00/mo ($96.00/yr)</span> vs. AWS S3<br />
+                <span class="mock-muted" style="font-size:0.84rem">+ $0 restore/streaming egress fees</span>
+              </td>
+            </tr>
+            <tr>
+              <td>
+                <strong>AWS S3 Standard</strong><br />
+                <span class="badge badge-pending" style="margin-top:4px">Enterprise Baseline</span>
+              </td>
+              <td class="price-mono">$0.023</td>
+              <td class="price-mono">$23.00/mo</td>
+              <td class="price-mono">$276.00/yr</td>
+              <td>Pay-as-you-go · $0.09/GB egress after 100 GB/mo free</td>
+              <td>Baseline reference rate<br /><span style="font-size:0.84rem;color:var(--text-muted)">(1 TB full restore egress ≈ $81 extra)</span></td>
+            </tr>
+            <tr>
+              <td>
+                <strong>Self-Hosted MinIO</strong><br />
+                <span class="badge badge-neutral" style="margin-top:4px">Your Hardware</span>
+              </td>
+              <td class="price-mono">$0.00</td>
+              <td class="price-mono">$0.00/mo</td>
+              <td class="price-mono">$0.00/yr</td>
+              <td>Your local drive / LAN · No cloud egress bill</td>
+              <td>
+                <span class="savings-positive">Save $83.40–$276.00/yr</span> in cloud fees<br />
+                <span style="font-size:0.84rem;color:var(--text-muted)">(excludes hardware &amp; electricity)</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Interactive Calculator -->
+      <div class="calc-card" aria-label="Interactive storage savings calculator">
+        <h3>Compare Any Two Providers</h3>
+        <p class="subtitle" style="font-size:0.93rem">
+          Pick your backup size and any two providers to estimate monthly cost, yearly cost, and savings
+          (automatically accounts for the 10 GB free tier on Backblaze B2 and Cloudflare R2).
+        </p>
+
+        <div class="calc-controls">
+          <div class="calc-field">
+            <label for="calc-size">Backup Size</label>
+            <select id="calc-size">
+              <option value="100">100 GB (Photos &amp; Docs)</option>
+              <option value="250">250 GB</option>
+              <option value="500">500 GB</option>
+              <option value="1000" selected>1 TB (1,000 GB)</option>
+              <option value="2000">2 TB (2,000 GB)</option>
+              <option value="5000">5 TB (5,000 GB)</option>
+            </select>
+          </div>
+          <div class="calc-field">
+            <label for="calc-provider-a">Provider A</label>
+            <select id="calc-provider-a">
+              <option value="b2" selected>Backblaze B2</option>
+              <option value="r2">Cloudflare R2</option>
+              <option value="s3">AWS S3 Standard</option>
+              <option value="minio">Self-Hosted MinIO</option>
+            </select>
+          </div>
+          <div class="calc-field">
+            <label for="calc-provider-b">Compare Against (Provider B)</label>
+            <select id="calc-provider-b">
+              <option value="b2">Backblaze B2</option>
+              <option value="r2">Cloudflare R2</option>
+              <option value="s3" selected>AWS S3 Standard</option>
+              <option value="minio">Self-Hosted MinIO</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="calc-results">
+          <div class="calc-stat">
+            <div class="calc-stat-label" id="calc-a-label">Backblaze B2</div>
+            <div class="calc-stat-value" id="calc-a-val">$6.88/mo</div>
+            <div class="calc-stat-sub" id="calc-a-sub">$82.57/yr</div>
+          </div>
+          <div class="calc-stat">
+            <div class="calc-stat-label" id="calc-b-label">AWS S3 Standard</div>
+            <div class="calc-stat-value" id="calc-b-val">$23.00/mo</div>
+            <div class="calc-stat-sub" id="calc-b-sub">$276.00/yr</div>
+          </div>
+          <div class="calc-stat winner">
+            <div class="calc-stat-label" id="calc-save-label">You Save with Backblaze B2</div>
+            <div class="calc-stat-value" id="calc-save-val">$16.12/mo</div>
+            <div class="calc-stat-sub" id="calc-save-sub">$193.43/yr (70% less storage cost)</div>
+          </div>
+        </div>
+
+        <p class="calc-summary" id="calc-summary">
+          Storing <strong>1 TB</strong> on <strong>Backblaze B2</strong> saves you
+          <strong>$16.12/month ($193.43/year)</strong> compared to <strong>AWS S3 Standard</strong>.
+        </p>
+      </div>
+
+      <p class="fine-print">
+        <strong>Transparent pricing note:</strong> Cloud storage prices are set by each provider and are
+        subject to change (values shown use decimal <code>1 TB = 1,000 GB</code> published standard list rates,
+        excluding taxes, regional variations, API operation fees, and egress beyond free allowances).
+        Cloudflare has announced an updated <code>$0.0185/GB</code> (<code>$18.50/TB-mo</code>) R2 rate for new
+        pay-as-you-go plans taking effect in early 2027 — always check each provider's official pricing page
+        before committing.
+      </p>
+    </section>
+
+    <!-- Trust / Dual Flavor CTA -->
+    <section class="section">
+      <div class="grid-2">
+        <article class="card">
+          <span class="badge badge-neutral">FOSS Flavor · Available Now</span>
+          <h3 style="margin-top:0.65rem">Direct APK via GitHub Releases</h3>
+          <p>
+            Zero Google Play Services, reproducible build pipeline, SHA-256 checksums, and optional
+            all-files backup access (e.g., <code>Downloads/</code>).
+          </p>
+          <div class="cta-row" style="justify-content:flex-start;margin-top:1.1rem">
+            <a class="btn btn-primary" href="https://github.com/caleb-ms/ciphersilo/releases/latest">Download Latest APK</a>
+          </div>
+        </article>
+        <article class="card">
+          <span class="badge badge-verified">Honest Security &amp; Limits</span>
+          <h3 style="margin-top:0.65rem">Read Before You Back Up</h3>
+          <p>
+            Understand what encryption hides, what metadata your provider can still observe,
+            why there is no password recovery backdoor, and our 3-2-1 backup recommendation.
+          </p>
+          <div class="cta-row" style="justify-content:flex-start;margin-top:1.1rem">
+            <a class="btn btn-secondary" href="/disclaimer/">Read Limitations &amp; Disclaimer</a>
+            <a class="btn btn-secondary" href="/crypto/">Crypto Spec</a>
+          </div>
+        </article>
+      </div>
     </section>
   </main>
 
-  <footer>
-    <p>CipherSilo &bull; Open Source (MIT) &bull; ciphersilo.calebms.com</p>
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div>
+        <strong>CipherSilo</strong> &bull; MIT License &bull;
+        Built by <a href="https://github.com/caleb-ms">Caleb MS Group (@caleb-ms)</a>
+      </div>
+      <div class="footer-links">
+        <a href="/setup/">Setup Guides</a>
+        <a href="/crypto/">Crypto Spec</a>
+        <a href="/disclaimer/">Disclaimer</a>
+        <a href="/privacy/">Privacy Policy</a>
+        <a href="https://github.com/caleb-ms/ciphersilo">GitHub</a>
+        <a href="https://github.com/caleb-ms/ciphersilo/issues">Issues</a>
+      </div>
+    </div>
   </footer>
 </body>
 </html>

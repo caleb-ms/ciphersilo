@@ -66,7 +66,8 @@ class DefaultVaultRepository(
     private val downloadPipeline: DownloadPipelineEngine? = null,
     private val onDownloadQueueChanged: () -> Unit = {},
     private val clockEpochMs: () -> Long = System::currentTimeMillis,
-    private val onPauseSyncRequested: () -> Unit = {}
+    private val onPauseSyncRequested: () -> Unit = {},
+    private val runManualBackupCycle: (suspend (suspend (suspend (UploadProgressUpdate) -> Unit) -> CipherSiloResult<BackupCycleReport>) -> CipherSiloResult<BackupCycleReport>)? = null
 ) : VaultRepository {
 
     private val journalEngine = JournalSyncEngine(
@@ -644,9 +645,21 @@ class DefaultVaultRepository(
 
     override suspend fun triggerSyncNow(): CipherSiloResult<Unit> {
         val mk = requireMasterKey() ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
-        return when (val res = backupPipeline.runBackupCycle(mk, secretStore.loadSyncPreferences())) {
+        val prefs = secretStore.loadSyncPreferences()
+        val result = if (runManualBackupCycle != null) {
+            runManualBackupCycle { onProgress ->
+                backupPipeline.runBackupCycle(
+                    masterKey = mk,
+                    preferences = prefs,
+                    onProgress = onProgress
+                )
+            }
+        } else {
+            backupPipeline.runBackupCycle(mk, prefs)
+        }
+        return when (result) {
             is CipherSiloResult.Success -> CipherSiloResult.Success(Unit)
-            is CipherSiloResult.Failure -> res
+            is CipherSiloResult.Failure -> result
         }
     }
 
