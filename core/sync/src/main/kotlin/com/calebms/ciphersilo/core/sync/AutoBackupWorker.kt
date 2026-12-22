@@ -139,6 +139,25 @@ class BackupWorkScheduler(
         )
     }
 
+    /**
+     * Schedules user-initiated downloads on a dedicated queue strictly requiring
+     * `NetworkType.CONNECTED` — never blocked by `WIFI_ONLY`, `requiresCharging`, or `syncPaused`.
+     */
+    fun enqueueDownloads() {
+        val request = OneTimeWorkRequestBuilder<DownloadTransferWorker>()
+            .setConstraints(
+                Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build()
+            )
+            .build()
+        workManager.enqueueUniqueWork(
+            DOWNLOAD_WORK_NAME,
+            ExistingWorkPolicy.APPEND_OR_REPLACE,
+            request
+        )
+    }
+
     fun cancelImmediateSync() {
         workManager.cancelUniqueWork(IMMEDIATE_WORK_NAME)
     }
@@ -162,5 +181,6 @@ class BackupWorkScheduler(
     companion object {
         const val PERIODIC_WORK_NAME = "ciphersilo_periodic_backup"
         const val IMMEDIATE_WORK_NAME = "ciphersilo_immediate_backup"
+        const val DOWNLOAD_WORK_NAME = "ciphersilo_downloads"
     }
 }

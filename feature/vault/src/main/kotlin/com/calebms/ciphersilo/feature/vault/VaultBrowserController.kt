@@ -65,6 +65,9 @@ class VaultBrowserController(
     private val _state = MutableStateFlow(VaultUiState())
     val state: StateFlow<VaultUiState> = _state.asStateFlow()
 
+    private val _reconcileProgress = MutableStateFlow<String?>(null)
+    val reconcileProgress: StateFlow<String?> = _reconcileProgress.asStateFlow()
+
     val childFolders: Flow<List<VaultFolder>> = _state.flatMapLatest { s ->
         repository.observeFolders(s.currentFolderId)
     }
@@ -313,9 +316,48 @@ class VaultBrowserController(
         }
     }
 
+    suspend fun scanDeviceForLocalBackups() {
+        _reconcileProgress.value = "Scanning device for backed-up files…"
+        try {
+            when (
+                val res = repository.reconcileLocalMedia { matched, totalCloudOnly ->
+                    _reconcileProgress.value = if (totalCloudOnly == 0) {
+                        "All vault files already matched."
+                    } else {
+                        "Matching $matched / $totalCloudOnly…"
+                    }
+                }
+            ) {
+                is CipherSiloResult.Success -> {
+                    val s = res.value
+                    val msg = when {
+                        s.matchedCount > 0 -> {
+                            val noun = if (s.matchedCount == 1) "file" else "files"
+                            "Matched ${s.matchedCount} $noun on this device."
+                        }
+                        s.remainingCloudOnlyCount == 0 -> "All files are already saved on this device."
+                        else -> "No matching files found on this device."
+                    }
+                    _state.update { it.copy(message = msg) }
+                }
+                is CipherSiloResult.Failure -> _state.update { it.copy(message = res.error.message) }
+            }
+        } finally {
+            _reconcileProgress.value = null
+        }
+    }
+
     suspend fun downloadFile(fileId: String) {
-        when (val res = repository.enqueueDownloads(listOf(fileId))) {
-            is CipherSiloResult.Success -> _state.update { it.copy(message = "Queued download.") }
+        when (val res = repository.enqueueDownloadsWithLocalCheck(listOf(fileId))) {
+            is CipherSiloResult.Success -> {
+                val out = res.value
+                val msg = when {
+                    out.queuedTasks.isEmpty() && out.alreadyLocalCount > 0 -> "Already saved on this device."
+                    out.queuedTasks.isNotEmpty() -> "Downloading file…"
+                    else -> "File unavailable."
+                }
+                _state.update { it.copy(message = msg) }
+            }
             is CipherSiloResult.Failure -> _state.update { it.copy(message = res.error.message) }
         }
     }
@@ -323,8 +365,19 @@ class VaultBrowserController(
     suspend fun downloadSelectedFiles() {
         val ids = _state.value.selectedFileIds.toList()
         if (ids.isEmpty()) return
-        when (val res = repository.enqueueDownloads(ids)) {
-            is CipherSiloResult.Success -> _state.update { it.copy(selectedFileIds = emptySet(), message = "Queued ${res.value.size} download(s).") }
+        when (val res = repository.enqueueDownloadsWithLocalCheck(ids)) {
+            is CipherSiloResult.Success -> {
+                val out = res.value
+                val msg = when {
+                    out.queuedTasks.isEmpty() && out.alreadyLocalCount > 0 ->
+                        if (out.alreadyLocalCount == 1) "Already saved on this device."
+                        else "${out.alreadyLocalCount} files already saved on this device."
+                    out.queuedTasks.isNotEmpty() && out.alreadyLocalCount > 0 ->
+                        "Downloading ${out.queuedTasks.size} file(s); ${out.alreadyLocalCount} already on device."
+                    else -> "Downloading ${out.queuedTasks.size} file(s)…"
+                }
+                _state.update { it.copy(selectedFileIds = emptySet(), message = msg) }
+            }
             is CipherSiloResult.Failure -> _state.update { it.copy(message = res.error.message) }
         }
     }

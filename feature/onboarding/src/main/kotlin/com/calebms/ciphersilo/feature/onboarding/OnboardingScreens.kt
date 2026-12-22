@@ -1201,6 +1201,14 @@ private fun ExistingVaultRulesConfirmStep(
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
     TonalCard(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            "Allow media access so CipherSilo can recognize photos already on this phone (auto-backup stays off until you enable it).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(14.dp)
+        )
+    }
+    TonalCard(modifier = Modifier.fillMaxWidth()) {
         Box(modifier = Modifier.padding(14.dp)) {
             ToggleRow("Enable automatic backups on this device?", state.enableAutoBackupOnNewDevice) {
                 controller.updateDefaults(enableAutoBackupOnNewDevice = it)

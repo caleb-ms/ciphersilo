@@ -9,8 +9,10 @@ import com.calebms.ciphersilo.core.model.CryptoConstants
 import com.calebms.ciphersilo.core.model.CryptoEngine
 import com.calebms.ciphersilo.core.model.DeviceProfile
 import com.calebms.ciphersilo.core.model.EncryptedVideoStreamSession
+import com.calebms.ciphersilo.core.model.EnqueueDownloadOutcome
 import com.calebms.ciphersilo.core.model.FolderDeletionSummary
 import com.calebms.ciphersilo.core.model.LocalPresenceState
+import com.calebms.ciphersilo.core.model.LocalReconciliationSummary
 import com.calebms.ciphersilo.core.model.MasterKey
 import com.calebms.ciphersilo.core.model.MoveUndoToken
 import com.calebms.ciphersilo.core.model.StorageProvider
@@ -60,6 +62,9 @@ class DefaultVaultRepository(
     private val backupPipeline: BackupPipelineEngine,
     private val masterKeyProvider: () -> MasterKey?,
     private val thumbnailGenerator: ThumbnailGenerator = ThumbnailGenerator { _, _, _ -> null },
+    private val reconciliationEngine: LocalReconciliationEngine? = null,
+    private val downloadPipeline: DownloadPipelineEngine? = null,
+    private val onDownloadQueueChanged: () -> Unit = {},
     private val clockEpochMs: () -> Long = System::currentTimeMillis,
     private val onPauseSyncRequested: () -> Unit = {}
 ) : VaultRepository {
@@ -527,11 +532,52 @@ class DefaultVaultRepository(
         return CipherSiloResult.Success(tasks)
     }
 
-    override suspend fun enqueueDownloads(fileIds: List<String>): CipherSiloResult<List<TransferTask>> {
+    override suspend fun enqueueDownloads(fileIds: List<String>): CipherSiloResult<List<TransferTask>> =
+        when (val outcome = enqueueDownloadsWithLocalCheck(fileIds)) {
+            is CipherSiloResult.Success -> CipherSiloResult.Success(outcome.value.queuedTasks)
+            is CipherSiloResult.Failure -> outcome
+        }
+
+    override suspend fun enqueueDownloadsWithLocalCheck(
+        fileIds: List<String>
+    ): CipherSiloResult<EnqueueDownloadOutcome> {
         val now = clockEpochMs()
-        val tasks = mutableListOf<TransferTask>()
-        for (fileId in fileIds) {
+        val queuedTasks = mutableListOf<TransferTask>()
+        var alreadyLocalCount = 0
+
+        for (fileId in fileIds.distinct()) {
             val file = localStore.getFileRecordById(fileId)?.file ?: continue
+            if (file.isDeleted) continue
+
+            // Pre-download local check: skip wasting egress if exact size+hash copy is already on phone.
+            if (file.localPresenceState == LocalPresenceState.CLOUD_ONLY && reconciliationEngine != null) {
+                val matchedUri = reconciliationEngine.findLocalMatchForSingleFile(file)
+                if (matchedUri != null) {
+                    alreadyLocalCount++
+                    continue
+                }
+            } else if (file.localPresenceState == LocalPresenceState.LOCAL_AND_BACKED_UP && !file.localUri.isNullOrBlank()) {
+                alreadyLocalCount++
+                continue
+            }
+
+            // Avoid duplicating an existing download task for this file.
+            val existing = downloadPipeline?.findExistingDownloadTask(fileId)
+            if (existing != null) {
+                if (existing.status == TransferStatus.PAUSED || existing.status == TransferStatus.FAILED) {
+                    val requeued = existing.copy(
+                        status = TransferStatus.QUEUED,
+                        bytesTransferred = 0L,
+                        lastError = null
+                    )
+                    localStore.upsertTransferTask(requeued)
+                    queuedTasks.add(requeued)
+                } else {
+                    queuedTasks.add(existing)
+                }
+                continue
+            }
+
             val task = TransferTask(
                 taskId = UUID.randomUUID().toString(),
                 direction = TransferDirection.DOWNLOAD,
@@ -547,20 +593,48 @@ class DefaultVaultRepository(
                 mimeType = file.mimeType
             )
             localStore.upsertTransferTask(task)
-            tasks.add(task)
+            queuedTasks.add(task)
         }
-        return CipherSiloResult.Success(tasks)
+
+        if (queuedTasks.isNotEmpty()) {
+            onDownloadQueueChanged()
+        }
+        return CipherSiloResult.Success(
+            EnqueueDownloadOutcome(
+                queuedTasks = queuedTasks,
+                alreadyLocalCount = alreadyLocalCount
+            )
+        )
     }
 
     override suspend fun pauseTransfer(taskId: String): CipherSiloResult<Unit> {
         val task = localStore.getTransferTask(taskId) ?: return CipherSiloResult.Success(Unit)
-        localStore.upsertTransferTask(task.copy(status = TransferStatus.PAUSED))
+        if (task.direction == TransferDirection.DOWNLOAD && downloadPipeline != null) {
+            downloadPipeline.pauseDownload(taskId)
+        } else {
+            localStore.upsertTransferTask(task.copy(status = TransferStatus.PAUSED))
+        }
+        return CipherSiloResult.Success(Unit)
+    }
+
+    override suspend fun resumeTransfer(taskId: String): CipherSiloResult<Unit> {
+        val task = localStore.getTransferTask(taskId) ?: return CipherSiloResult.Success(Unit)
+        if (task.direction == TransferDirection.DOWNLOAD && downloadPipeline != null) {
+            downloadPipeline.resumeDownload(taskId)
+            onDownloadQueueChanged()
+        } else {
+            localStore.upsertTransferTask(task.copy(status = TransferStatus.QUEUED, lastError = null))
+        }
         return CipherSiloResult.Success(Unit)
     }
 
     override suspend fun cancelTransfer(taskId: String): CipherSiloResult<Unit> {
         val task = localStore.getTransferTask(taskId) ?: return CipherSiloResult.Success(Unit)
-        localStore.upsertTransferTask(task.copy(status = TransferStatus.CANCELLED))
+        if (task.direction == TransferDirection.DOWNLOAD && downloadPipeline != null) {
+            downloadPipeline.cancelDownload(taskId)
+        } else {
+            localStore.upsertTransferTask(task.copy(status = TransferStatus.CANCELLED))
+        }
         return CipherSiloResult.Success(Unit)
     }
 
@@ -591,10 +665,21 @@ class DefaultVaultRepository(
         val mk = requireMasterKey() ?: return@withContext CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
         when (val pulled = journalEngine.pullRemoteChanges(mk)) {
             is CipherSiloResult.Success -> {
-                backupPipeline.reconcileLocalPresence()
+                reconcileLocalMedia()
                 CipherSiloResult.Success(Unit)
             }
             is CipherSiloResult.Failure -> pulled
+        }
+    }
+
+    override suspend fun reconcileLocalMedia(
+        onProgress: (matched: Int, totalCloudOnly: Int) -> Unit
+    ): CipherSiloResult<LocalReconciliationSummary> = withContext(Dispatchers.IO) {
+        if (reconciliationEngine != null) {
+            CipherSiloResult.Success(reconciliationEngine.reconcile(onProgress))
+        } else {
+            val changed = backupPipeline.reconcileLocalPresence()
+            CipherSiloResult.Success(LocalReconciliationSummary(0, changed, 0))
         }
     }
 

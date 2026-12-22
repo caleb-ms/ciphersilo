@@ -120,6 +120,7 @@ class MainActivity : FragmentActivity() {
 
     private lateinit var container: AppContainer
     private val notificationsEnabledFlow = MutableStateFlow(false)
+    private val hasMediaPermissionFlow = MutableStateFlow(false)
     private var lastBackgroundedElapsedMs: Long = 0L
     private var suppressNextAutoLock: Boolean = false
     private var isMediaViewerOpen: Boolean = false
@@ -135,6 +136,7 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         container = (application as CipherSiloApplication).container
         refreshNotificationStatus()
+        refreshMediaPermissionStatus()
 
         val aboutInfo = AppAboutInfo(
             versionName = BuildConfig.VERSION_NAME,
@@ -166,6 +168,7 @@ class MainActivity : FragmentActivity() {
             CipherSiloTheme(darkTheme = useDarkTheme) {
                 val session by container.sessionState.collectAsState()
                 val notificationsEnabled by notificationsEnabledFlow.collectAsState()
+                val hasMediaPermission by hasMediaPermissionFlow.collectAsState()
                 val rootSnackbarHost = remember { SnackbarHostState() }
                 val uiScope = rememberCoroutineScope()
                 val showSnackbar: (String) -> Unit = { message ->
@@ -188,10 +191,43 @@ class MainActivity : FragmentActivity() {
                     }
                 }
 
+                LaunchedEffect(Unit) {
+                    container.downloadEvents.collect { msg ->
+                        showSnackbar(msg)
+                    }
+                }
+
+                var pendingScanAfterPermission by remember { mutableStateOf(false) }
+
                 val permissionLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestMultiplePermissions()
                 ) {
                     refreshNotificationStatus()
+                    val nowHasMedia = refreshMediaPermissionStatus()
+                    val shouldReportScan = pendingScanAfterPermission
+                    pendingScanAfterPermission = false
+                    if (nowHasMedia) {
+                        val unlocked = container.sessionState.value as? SessionState.Unlocked
+                        if (unlocked != null) {
+                            uiScope.launch {
+                                val res = unlocked.repository.reconcileLocalMedia()
+                                if (shouldReportScan && res is CipherSiloResult.Success) {
+                                    val s = res.value
+                                    val msg = when {
+                                        s.matchedCount > 0 -> {
+                                            val noun = if (s.matchedCount == 1) "file" else "files"
+                                            "Matched ${s.matchedCount} $noun on this device."
+                                        }
+                                        s.remainingCloudOnlyCount == 0 -> "All files are already saved on this device."
+                                        else -> "No matching files found on this device."
+                                    }
+                                    showSnackbar(msg)
+                                }
+                            }
+                        }
+                    } else if (shouldReportScan) {
+                        showSnackbar("Media permission is required to scan files on this device.")
+                    }
                 }
 
                 val requestMediaPermissions: () -> Unit = {
@@ -291,6 +327,12 @@ class MainActivity : FragmentActivity() {
                             showSnackbar = showSnackbar,
                             showUndoSnackbar = showUndoSnackbar,
                             notificationsEnabled = notificationsEnabled,
+                            hasMediaPermission = hasMediaPermission,
+                            onRequestMediaPermissionAndScan = {
+                                pendingScanAfterPermission = true
+                                suppressNextAutoLock = true
+                                requestMediaPermissions()
+                            },
                             themeMode = themeMode,
                             useDarkTheme = useDarkTheme,
                             onSelectThemeMode = { container.setThemeMode(it) },
@@ -349,6 +391,7 @@ class MainActivity : FragmentActivity() {
         super.onResume()
         suppressNextAutoLock = false
         refreshNotificationStatus()
+        refreshMediaPermissionStatus()
     }
 
     override fun onStop() {
@@ -444,6 +487,20 @@ class MainActivity : FragmentActivity() {
             true
         }
         notificationsEnabledFlow.value = managerEnabled && runtimeGranted
+    }
+
+    private fun refreshMediaPermissionStatus(): Boolean {
+        val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES) ==
+                PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+        hasMediaPermissionFlow.value = granted
+        return granted
     }
 
     private fun handleConfigureNotifications(showSnackbar: (String) -> Unit) {
@@ -584,6 +641,8 @@ private fun UnlockedAppShell(
     showSnackbar: (String) -> Unit,
     showUndoSnackbar: (String, String, () -> Unit) -> Unit,
     notificationsEnabled: Boolean,
+    hasMediaPermission: Boolean,
+    onRequestMediaPermissionAndScan: () -> Unit,
     themeMode: ThemeMode,
     useDarkTheme: Boolean,
     onSelectThemeMode: (ThemeMode) -> Unit,
@@ -729,6 +788,8 @@ private fun UnlockedAppShell(
                         onOpenLocalFile = onOpenLocalFile,
                         cloudThumbnailSource = session.cloudThumbnailSource,
                         loadCloudThumbnailsOnMobileData = loadCloudThumbnailsOnMobileData,
+                        hasMediaPermission = hasMediaPermission,
+                        onRequestMediaPermissionAndScan = onRequestMediaPermissionAndScan,
                         onOpenPhotoViewer = { photos, initialId ->
                             activePhotoViewer = photos to initialId
                         },

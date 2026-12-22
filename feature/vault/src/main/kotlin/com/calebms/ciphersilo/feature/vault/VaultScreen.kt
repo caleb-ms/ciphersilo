@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Videocam
@@ -115,6 +116,8 @@ fun VaultScreen(
     onOpenLocalFile: (localUri: String) -> Unit,
     cloudThumbnailSource: CloudThumbnailSource? = null,
     loadCloudThumbnailsOnMobileData: Boolean = false,
+    hasMediaPermission: Boolean = true,
+    onRequestMediaPermissionAndScan: () -> Unit = {},
     onOpenPhotoViewer: (photos: List<VaultFile>, initialFileId: String) -> Unit = { _, _ -> },
     onOpenVideoPlayer: (file: VaultFile) -> Unit = {},
     onShowSnackbar: (String) -> Unit = {},
@@ -123,11 +126,16 @@ fun VaultScreen(
     }
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val uiState by controller.state.collectAsState()
+    val reconcileProgress by controller.reconcileProgress.collectAsState()
     val folders by controller.childFolders.collectAsState(initial = emptyList())
     val allFolders by controller.allFolders.collectAsState(initial = emptyList())
     val allFilesInFolder by controller.filesInCurrentFolder.collectAsState(initial = emptyList())
     val pendingUploads by controller.pendingUploadsInCurrentFolder.collectAsState(initial = emptyList())
+    val cloudOnlyCountInFolder = remember(allFilesInFolder) {
+        allFilesInFolder.count { it.localPresenceState == LocalPresenceState.CLOUD_ONLY }
+    }
 
     val filterCounts = remember(allFilesInFolder) {
         val counts = mutableMapOf(
@@ -163,6 +171,23 @@ fun VaultScreen(
     var moveTarget by remember { mutableStateOf<MoveTarget?>(null) }
     var infoSheetFile by remember { mutableStateOf<VaultFile?>(null) }
     var deleteFilesConfirmTargets by remember { mutableStateOf<List<VaultFile>?>(null) }
+    var meteredDownloadConfirmTargets by remember { mutableStateOf<Pair<List<VaultFile>, Boolean>?>(null) }
+    var scanBannerDismissed by remember { mutableStateOf(false) }
+
+    val triggerDownloadWithMeteredCheck: (List<VaultFile>, Boolean) -> Unit = { targets, fromSelection ->
+        val totalBytes = targets.sumOf { it.plainSizeBytes }
+        if (isMeteredNetwork(context) && totalBytes > 15L * 1024L * 1024L) {
+            meteredDownloadConfirmTargets = targets to fromSelection
+        } else {
+            scope.launch {
+                if (fromSelection) {
+                    controller.downloadSelectedFiles()
+                } else {
+                    targets.firstOrNull()?.let { controller.downloadFile(it.fileId) }
+                }
+            }
+        }
+    }
 
     // BackHandler precedence: exit selection -> navigate up -> default system back.
     BackHandler(enabled = uiState.isSelectionMode || uiState.canNavigateUp) {
@@ -356,6 +381,38 @@ fun VaultScreen(
         )
     }
 
+    // Metered-network confirmation before downloading >15 MiB
+    meteredDownloadConfirmTargets?.let { (targets, fromSelection) ->
+        val totalBytes = targets.sumOf { it.plainSizeBytes }
+        val noun = if (targets.size == 1) "file" else "files"
+        AlertDialog(
+            onDismissRequest = { meteredDownloadConfirmTargets = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Download on mobile data?") },
+            text = {
+                Text(
+                    "Downloading ${targets.size} $noun (${formatPlainBytes(totalBytes)}) " +
+                        "will use mobile/metered data."
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    meteredDownloadConfirmTargets = null
+                    scope.launch {
+                        if (fromSelection) {
+                            controller.downloadSelectedFiles()
+                        } else {
+                            targets.firstOrNull()?.let { controller.downloadFile(it.fileId) }
+                        }
+                    }
+                }) { Text("Download") }
+            },
+            dismissButton = {
+                TextButton(onClick = { meteredDownloadConfirmTargets = null }) { Text("Cancel") }
+            }
+        )
+    }
+
     val handleFileTap: (VaultFile) -> Unit = { file ->
         if (uiState.isSelectionMode) {
             controller.toggleSelectFile(file.fileId)
@@ -396,7 +453,7 @@ fun VaultScreen(
                         commonCurrentFolderId = commonFolder
                     )
                 },
-                onDownload = { scope.launch { controller.downloadSelectedFiles() } },
+                onDownload = { triggerDownloadWithMeteredCheck(selectedFiles, true) },
                 onDelete = { deleteFilesConfirmTargets = selectedFiles }
             )
         } else {
@@ -470,6 +527,66 @@ fun VaultScreen(
             }
         }
 
+        if (!scanBannerDismissed && (!hasMediaPermission || cloudOnlyCountInFolder > 0 || reconcileProgress != null)) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PhoneAndroid,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = reconcileProgress ?: if (!hasMediaPermission) {
+                            "Allow media access to match files already on this phone."
+                        } else {
+                            "Already have these files on this phone?"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (reconcileProgress == null) {
+                        TextButton(
+                            onClick = {
+                                if (!hasMediaPermission) {
+                                    onRequestMediaPermissionAndScan()
+                                } else {
+                                    scope.launch { controller.scanDeviceForLocalBackups() }
+                                }
+                            }
+                        ) {
+                            Text("Scan Device")
+                        }
+                        IconButton(
+                            onClick = { scanBannerDismissed = true },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Dismiss",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         PullToRefreshBox(
             isRefreshing = uiState.isRefreshing,
             onRefresh = { scope.launch { controller.refreshFromBucket() } },
@@ -522,7 +639,7 @@ fun VaultScreen(
                     cloudThumbnailSource = cloudThumbnailSource,
                     loadCloudThumbnailsOnMobileData = loadCloudThumbnailsOnMobileData,
                     onOpenLocalFile = onOpenLocalFile,
-                    onDownloadFile = { scope.launch { controller.downloadFile(it.fileId) } },
+                    onDownloadFile = { file -> triggerDownloadWithMeteredCheck(listOf(file), false) },
                     onMoveFile = { file ->
                         moveTarget = MoveTarget.Files(listOf(file.fileId), file.folderId)
                     },

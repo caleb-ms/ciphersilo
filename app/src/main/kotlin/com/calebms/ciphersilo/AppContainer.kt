@@ -23,13 +23,17 @@ import com.calebms.ciphersilo.core.model.SyncPreferences
 import com.calebms.ciphersilo.core.model.ThemeMode
 import com.calebms.ciphersilo.core.model.UsageSummary
 import com.calebms.ciphersilo.core.storage.OkHttpS3StorageProvider
+import com.calebms.ciphersilo.core.sync.AndroidMediaStoreFileExporter
 import com.calebms.ciphersilo.core.sync.AndroidMediaStoreScanner
 import com.calebms.ciphersilo.core.sync.AndroidThumbnailGenerator
 import com.calebms.ciphersilo.core.sync.BackupPipelineEngine
 import com.calebms.ciphersilo.core.sync.BackupWorkScheduler
 import com.calebms.ciphersilo.core.sync.BackupWorkerRegistry
 import com.calebms.ciphersilo.core.sync.DefaultVaultRepository
+import com.calebms.ciphersilo.core.sync.DownloadPipelineEngine
+import com.calebms.ciphersilo.core.sync.DownloadWorkerRegistry
 import com.calebms.ciphersilo.core.sync.EncryptedCloudThumbnailManager
+import com.calebms.ciphersilo.core.sync.LocalReconciliationEngine
 import com.calebms.ciphersilo.core.sync.PreviewMediaCacheManager
 import com.calebms.ciphersilo.core.sync.VaultBootstrapper
 import com.calebms.ciphersilo.feature.onboarding.OnboardingGateway
@@ -39,8 +43,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
@@ -84,11 +91,16 @@ class AppContainer(context: Context) {
     )
     private val crypto = CipherSiloCryptoEngine.android()
     private val mediaScanner = AndroidMediaStoreScanner(appContext)
+    private val fileExporter = AndroidMediaStoreFileExporter(appContext)
     private val thumbnailGenerator = AndroidThumbnailGenerator(appContext)
     private val workScheduler = BackupWorkScheduler(WorkManager.getInstance(appContext))
     val previewDir: File = File(appContext.cacheDir, PreviewMediaCacheManager.PREVIEW_DIR_NAME)
+    private val downloadTempDir: File = File(appContext.cacheDir, "download_tmp")
     private val thumbCacheDir: File = File(appContext.cacheDir, EncryptedCloudThumbnailManager.THUMB_CACHE_DIR_NAME)
     private val thumbCacheCipher = AndroidKeystoreAesGcmCipher("ciphersilo_thumb_cache_v1")
+
+    private val _downloadEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val downloadEvents: SharedFlow<String> = _downloadEvents.asSharedFlow()
 
     fun clearAllMediaPreviews() {
         PreviewMediaCacheManager.clearDirectoryContents(previewDir)
@@ -268,6 +280,9 @@ class AppContainer(context: Context) {
         val unlocked = _sessionState.value as? SessionState.Unlocked ?: return
         if (!prefsFlow.value.biometricLockEnabled) return
         BackupWorkerRegistry.runner = null
+        BackupWorkerRegistry.onWorkerStopped = null
+        DownloadWorkerRegistry.runner = null
+        DownloadWorkerRegistry.onWorkerStopped = null
         workScheduler.cancelImmediateSync()
         clearAllMediaPreviews()
         activeMasterKey?.let { secretStore.saveCachedMasterKey(it) }
@@ -315,6 +330,19 @@ class AppContainer(context: Context) {
             appVersion = BuildConfig.VERSION_NAME,
             thumbnailGenerator = thumbnailGenerator
         )
+        val reconciliationEngine = LocalReconciliationEngine(
+            localStore = localStore,
+            mediaSource = mediaScanner
+        )
+        val downloadPipeline = DownloadPipelineEngine(
+            storage = storage,
+            crypto = crypto,
+            localStore = localStore,
+            tempDir = downloadTempDir,
+            exporter = fileExporter,
+            masterKeyProvider = { activeMasterKey },
+            onFileSaved = { displayName -> _downloadEvents.tryEmit("Saved $displayName") }
+        )
         val repository = DefaultVaultRepository(
             storage = storage,
             crypto = crypto,
@@ -324,6 +352,9 @@ class AppContainer(context: Context) {
             backupPipeline = backupPipeline,
             masterKeyProvider = { activeMasterKey },
             thumbnailGenerator = thumbnailGenerator,
+            reconciliationEngine = reconciliationEngine,
+            downloadPipeline = downloadPipeline,
+            onDownloadQueueChanged = { workScheduler.enqueueDownloads() },
             onPauseSyncRequested = { workScheduler.cancelImmediateSync() }
         )
         val cloudThumbnailSource = EncryptedCloudThumbnailManager(
@@ -351,9 +382,22 @@ class AppContainer(context: Context) {
         )
         appScope.launch {
             repository.reconcileStaleTransfers(markAsPaused = false)
+            if (downloadPipeline.reconcileStaleRunningDownloads()) {
+                workScheduler.enqueueDownloads()
+            }
+            // Read-only rule-independent reconciliation on unlock (never uploads or writes journals).
+            repository.reconcileLocalMedia()
         }
         BackupWorkerRegistry.onWorkerStopped = {
             repository.reconcileStaleTransfers(markAsPaused = false)
+        }
+        DownloadWorkerRegistry.runner = {
+            downloadPipeline.drainDownloadQueue()
+        }
+        DownloadWorkerRegistry.onWorkerStopped = {
+            if (downloadPipeline.reconcileStaleRunningDownloads()) {
+                workScheduler.enqueueDownloads()
+            }
         }
         BackupWorkerRegistry.runner = {
             val mk = activeMasterKey
@@ -384,6 +428,8 @@ class AppContainer(context: Context) {
             override suspend fun lockVaultNow() {
                 BackupWorkerRegistry.runner = null
                 BackupWorkerRegistry.onWorkerStopped = null
+                DownloadWorkerRegistry.runner = null
+                DownloadWorkerRegistry.onWorkerStopped = null
                 workScheduler.cancelImmediateSync()
                 clearAllMediaPreviews()
                 val bioEnabled = prefsFlow.value.biometricLockEnabled
