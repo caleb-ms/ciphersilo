@@ -54,6 +54,11 @@ class DashboardController(
         if (res is CipherSiloResult.Failure) _statusBanner.value = res.error.message
     }
 
+    suspend fun resumeTransfer(taskId: String) {
+        val res = repository.resumeTransfer(taskId)
+        if (res is CipherSiloResult.Failure) _statusBanner.value = res.error.message
+    }
+
     suspend fun cancelTransfer(taskId: String) {
         val res = repository.cancelTransfer(taskId)
         if (res is CipherSiloResult.Failure) _statusBanner.value = res.error.message

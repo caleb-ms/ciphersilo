@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PauseCircle
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Sync
@@ -205,6 +206,7 @@ fun DashboardScreen(
                     task = task,
                     isSyncing = syncState.isSyncing,
                     onPause = { scope.launch { controller.pauseTransfer(task.taskId) } },
+                    onResume = { scope.launch { controller.resumeTransfer(task.taskId) } },
                     onCancel = { scope.launch { controller.cancelTransfer(task.taskId) } }
                 )
             }
@@ -517,12 +519,13 @@ private fun TransferRowCard(
     task: TransferTask,
     isSyncing: Boolean,
     onPause: () -> Unit,
+    onResume: () -> Unit,
     onCancel: () -> Unit
 ) {
     val fileLabel = task.displayName
         .ifBlank { task.localUri.substringAfterLast('/').substringAfterLast(':') }
         .ifBlank { "Pending file" }
-    val effectiveStatus = if (!isSyncing && task.status == TransferStatus.RUNNING) {
+    val effectiveStatus = if (task.direction == TransferDirection.UPLOAD && !isSyncing && task.status == TransferStatus.RUNNING) {
         TransferStatus.QUEUED
     } else {
         task.status
@@ -583,10 +586,23 @@ private fun TransferRowCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (task.status == TransferStatus.RUNNING || task.status == TransferStatus.QUEUED) {
-                    IconButton(onClick = onPause, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Rounded.Pause, contentDescription = "Pause transfer", modifier = Modifier.size(20.dp))
+                when (effectiveStatus) {
+                    TransferStatus.RUNNING, TransferStatus.QUEUED -> {
+                        IconButton(onClick = onPause, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Rounded.Pause, contentDescription = "Pause transfer", modifier = Modifier.size(20.dp))
+                        }
                     }
+                    TransferStatus.PAUSED -> {
+                        IconButton(onClick = onResume, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Resume transfer", modifier = Modifier.size(20.dp))
+                        }
+                    }
+                    TransferStatus.FAILED -> {
+                        IconButton(onClick = onResume, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Retry transfer", modifier = Modifier.size(20.dp))
+                        }
+                    }
+                    else -> Unit
                 }
                 IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Rounded.Close, contentDescription = "Cancel transfer", modifier = Modifier.size(20.dp))

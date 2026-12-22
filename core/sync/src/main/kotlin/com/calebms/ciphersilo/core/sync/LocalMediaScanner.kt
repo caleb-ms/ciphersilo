@@ -4,6 +4,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import com.calebms.ciphersilo.core.model.BackupRule
@@ -29,6 +30,7 @@ data class LocalMediaCandidate(
  */
 interface LocalMediaSource {
     suspend fun scanRule(rule: BackupRule): List<LocalMediaCandidate>
+    suspend fun scanAllAccessibleMatchingSizes(targetSizesBytes: Set<Long>): List<LocalMediaCandidate> = emptyList()
     suspend fun exists(localUri: String): Boolean
     fun openInputStream(localUri: String): InputStream
 }
@@ -45,6 +47,109 @@ class AndroidMediaStoreScanner(
         BackupSourceType.MEDIASTORE_BUCKET -> scanMediaStore(rule)
         BackupSourceType.FS_PATH -> scanFilesystemPath(rule)
         BackupSourceType.SAF_TREE -> scanSafTree(rule)
+    }
+
+    override suspend fun scanAllAccessibleMatchingSizes(targetSizesBytes: Set<Long>): List<LocalMediaCandidate> {
+        if (targetSizesBytes.isEmpty()) return emptyList()
+        val dedup = linkedMapOf<String, LocalMediaCandidate>()
+
+        val collections = listOf(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Files.getContentUri("external")
+        )
+        for (collection in collections) {
+            runCatching {
+                queryCollectionBySizes(collection, targetSizesBytes).forEach { candidate ->
+                    dedup.putIfAbsent(candidate.localUri, candidate)
+                }
+            }
+        }
+
+        // Also check public Downloads directly when filesystem access is available (FOSS / API 28).
+        runCatching {
+            val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            if (downloads.exists() && downloads.isDirectory && downloads.canRead()) {
+                downloads.walkTopDown()
+                    .filter { it.isFile && it.length() in targetSizesBytes }
+                    .forEach { file ->
+                        val uri = file.absolutePath
+                        if (uri !in dedup) {
+                            dedup[uri] = LocalMediaCandidate(
+                                localUri = uri,
+                                displayName = file.name,
+                                mimeType = URLConnection.guessContentTypeFromName(file.name)
+                                    ?: "application/octet-stream",
+                                sizeBytes = file.length(),
+                                dateAddedEpochMs = file.lastModified(),
+                                dateModifiedEpochSec = file.lastModified() / 1000L,
+                                relativePath = downloads.absolutePath
+                            )
+                        }
+                    }
+            }
+        }
+
+        return dedup.values.toList()
+    }
+
+    private fun queryCollectionBySizes(
+        collection: Uri,
+        targetSizesBytes: Set<Long>
+    ): List<LocalMediaCandidate> {
+        val projection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_ADDED,
+            MediaStore.MediaColumns.DATE_MODIFIED
+        )
+        val results = mutableListOf<LocalMediaCandidate>()
+        for (batch in targetSizesBytes.chunked(SIZE_QUERY_BATCH_LIMIT)) {
+            val placeholders = batch.joinToString(",") { "?" }
+            val selection = "${MediaStore.MediaColumns.SIZE} IN ($placeholders)"
+            val args = batch.map { it.toString() }.toTypedArray()
+
+            context.contentResolver.query(
+                collection,
+                projection,
+                selection,
+                args,
+                null
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val mimeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val addedIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
+                val modIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+
+                while (cursor.moveToNext()) {
+                    if (idIdx < 0 || sizeIdx < 0) continue
+                    val id = cursor.getLong(idIdx)
+                    val size = cursor.getLong(sizeIdx)
+                    if (size <= 0L) continue
+                    val name = if (nameIdx >= 0) cursor.getString(nameIdx) ?: "file_$id" else "file_$id"
+                    val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) ?: "application/octet-stream" else "application/octet-stream"
+                    val addedMs = if (addedIdx >= 0 && !cursor.isNull(addedIdx)) cursor.getLong(addedIdx) * 1000L else 0L
+                    val modSec = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
+                    val uri = ContentUris.withAppendedId(collection, id).toString()
+                    results.add(
+                        LocalMediaCandidate(
+                            localUri = uri,
+                            displayName = name,
+                            mimeType = mime,
+                            sizeBytes = size,
+                            dateAddedEpochMs = addedMs,
+                            dateModifiedEpochSec = modSec,
+                            relativePath = ""
+                        )
+                    )
+                }
+            }
+        }
+        return results
     }
 
     override suspend fun exists(localUri: String): Boolean = try {
@@ -251,5 +356,9 @@ class AndroidMediaStoreScanner(
         results.sortedBy { it.dateModifiedEpochSec }
     } catch (_: Throwable) {
         emptyList()
+    }
+
+    companion object {
+        private const val SIZE_QUERY_BATCH_LIMIT = 200
     }
 }

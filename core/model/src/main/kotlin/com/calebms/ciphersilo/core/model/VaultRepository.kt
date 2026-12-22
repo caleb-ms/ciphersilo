@@ -7,6 +7,17 @@ data class MoveUndoToken(
     val previousFolderByFileId: Map<String, String>
 )
 
+data class LocalReconciliationSummary(
+    val matchedCount: Int,
+    val downgradedCount: Int,
+    val remainingCloudOnlyCount: Int
+)
+
+data class EnqueueDownloadOutcome(
+    val queuedTasks: List<TransferTask>,
+    val alreadyLocalCount: Int
+)
+
 /**
  * High-level repository contract consumed by `:feature:*` modules.
  * Local SQLite cache (Room) serves reads immediately; remote encrypted journals are the source of truth.
@@ -76,7 +87,15 @@ interface VaultRepository {
 
     suspend fun enqueueDownloads(fileIds: List<String>): CipherSiloResult<List<TransferTask>>
 
+    suspend fun enqueueDownloadsWithLocalCheck(fileIds: List<String>): CipherSiloResult<EnqueueDownloadOutcome> =
+        when (val res = enqueueDownloads(fileIds)) {
+            is CipherSiloResult.Success -> CipherSiloResult.Success(EnqueueDownloadOutcome(res.value, 0))
+            is CipherSiloResult.Failure -> res
+        }
+
     suspend fun pauseTransfer(taskId: String): CipherSiloResult<Unit>
+
+    suspend fun resumeTransfer(taskId: String): CipherSiloResult<Unit> = CipherSiloResult.Success(Unit)
 
     suspend fun cancelTransfer(taskId: String): CipherSiloResult<Unit>
 
@@ -87,4 +106,9 @@ interface VaultRepository {
     suspend fun rebuildLocalIndexFromBucket(): CipherSiloResult<Unit>
 
     suspend fun refreshVaultFromBucket(): CipherSiloResult<Unit> = CipherSiloResult.Success(Unit)
+
+    suspend fun reconcileLocalMedia(
+        onProgress: (matched: Int, totalCloudOnly: Int) -> Unit = { _, _ -> }
+    ): CipherSiloResult<LocalReconciliationSummary> =
+        CipherSiloResult.Success(LocalReconciliationSummary(0, 0, 0))
 }
