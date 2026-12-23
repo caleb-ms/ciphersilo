@@ -1,168 +1,246 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Privacy Policy — CipherSilo</title>
-  <meta name="description" content="CipherSilo zero-server Privacy Policy and Google Play Data Safety summary." />
-  <meta property="og:title" content="Privacy Policy — CipherSilo" />
-  <meta property="og:url" content="https://ciphersilo.calebms.com/privacy/" />
-  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
-  <link rel="stylesheet" href="/styles.css" />
-  <script defer src="/site.js"></script>
-</head>
-<body>
-  <header class="site-header">
-    <div class="nav-shell">
-      <a class="brand" href="/">
-        <img src="/assets/favicon.svg" alt="" width="28" height="28" />
-        <span>CipherSilo</span>
-      </a>
-      <nav class="nav-links" id="nav-links" aria-label="Primary">
-        <a href="/#features">Features</a>
-        <a href="/#how-it-works">How It Works</a>
-        <a href="/#pricing">Pricing</a>
-        <a href="/setup/">Setup Guides</a>
-        <a href="/disclaimer/">Disclaimer</a>
-        <a href="/privacy/" aria-current="page">Privacy</a>
-        <a href="https://github.com/caleb-ms/ciphersilo">GitHub</a>
-      </nav>
-      <div class="nav-actions">
-        <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle theme">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="4"></circle>
-            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"></path>
-          </svg>
-        </button>
-        <button class="icon-btn menu-btn" id="menu-toggle" type="button" aria-label="Toggle menu" aria-expanded="false" aria-controls="nav-links">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-            <path d="M4 7h16M4 12h16M4 17h16"></path>
-          </svg>
-        </button>
-      </div>
-    </div>
-  </header>
-
-  <main>
-    <div class="page-hero">
-      <span class="eyebrow">Google Play Data Safety Ready</span>
-      <h1>Privacy Policy</h1>
-      <p class="subtitle">Last updated: December 22, 2026 &bull; Developer: <strong>Caleb MS Group (@caleb-ms)</strong></p>
-    </div>
-
-    <div class="stack">
-      <section class="card">
-        <h2>1. Zero Developer Data Collection</h2>
-        <p>
-          CipherSilo operates with <strong>zero developer-owned backend servers</strong>. The app does
-          not collect, transmit, store, or sell personal data, analytics, telemetry, advertising
-          identifiers, or crash reports to the developer or any third-party analytics SDK.
-        </p>
-      </section>
-
-      <section class="card">
-        <h2>2. Google Play Data Safety Summary</h2>
-        <div class="table-wrap" style="margin-top:0.75rem">
-          <table>
-            <thead>
-              <tr>
-                <th>Data Category</th>
-                <th>Collected by Developer</th>
-                <th>Shared with Third Parties</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Photos, Videos &amp; Files</td>
-                <td>No</td>
-                <td>No (encrypted on device; sent only to your own bucket)</td>
-              </tr>
-              <tr>
-                <td>Bucket Credentials / API Keys</td>
-                <td>No</td>
-                <td>No (encrypted locally in Android Keystore)</td>
-              </tr>
-              <tr>
-                <td>Analytics / Telemetry / Crash Logs</td>
-                <td>No</td>
-                <td>No</td>
-              </tr>
-              <tr>
-                <td>Advertising IDs</td>
-                <td>No</td>
-                <td>No</td>
-              </tr>
-            </tbody>
-          </table>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Privacy Policy — CipherSilo</title>
+    <meta
+      name="description"
+      content="CipherSilo zero-server Privacy Policy and Google Play Data Safety summary."
+    />
+    <meta property="og:title" content="Privacy Policy — CipherSilo" />
+    <meta property="og:url" content="https://ciphersilo.calebms.com/privacy/" />
+    <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+    <script defer src="/site.js"></script>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="nav-shell">
+        <a class="brand" href="/">
+          <img src="/assets/favicon.svg" alt="" width="28" height="28" />
+          <span>CipherSilo</span>
+        </a>
+        <nav class="nav-links" id="nav-links" aria-label="Primary">
+          <a href="/#features">Features</a>
+          <a href="/#how-it-works">How It Works</a>
+          <a href="/#pricing">Pricing</a>
+          <a href="/setup/">Setup Guides</a>
+          <a href="/disclaimer/">Disclaimer</a>
+          <a href="/privacy/" aria-current="page">Privacy</a>
+          <a href="https://github.com/caleb-ms/ciphersilo">GitHub</a>
+        </nav>
+        <div class="nav-actions">
+          <button
+            class="icon-btn"
+            id="theme-toggle"
+            type="button"
+            aria-label="Toggle theme"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="4"></circle>
+              <path
+                d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"
+              ></path>
+            </svg>
+          </button>
+          <button
+            class="icon-btn menu-btn"
+            id="menu-toggle"
+            type="button"
+            aria-label="Toggle menu"
+            aria-expanded="false"
+            aria-controls="nav-links"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              aria-hidden="true"
+            >
+              <path d="M4 7h16M4 12h16M4 17h16"></path>
+            </svg>
+          </button>
         </div>
-      </section>
-
-      <section class="card">
-        <h2>3. Direct Phone-to-Bucket Data Flow</h2>
-        <p>
-          Network requests go exclusively to the S3-compatible bucket endpoint you configure
-          (such as Backblaze B2, Cloudflare R2, AWS S3, or self-hosted MinIO). File contents,
-          thumbnails, filenames, and folder names are encrypted locally before upload using
-          <code>xchacha20poly1305-argon2id-blake3-v1</code>.
-        </p>
-        <p>
-          Your chosen cloud provider processes encrypted requests under its own privacy policy and
-          terms of service. See our <a href="/disclaimer/">Limitations &amp; Disclaimer</a> page for
-          metadata visibility details.
-        </p>
-      </section>
-
-      <section class="card">
-        <h2>4. Android Permissions Explained</h2>
-        <ul>
-          <li><strong><code>INTERNET</code> / <code>ACCESS_NETWORK_STATE</code>:</strong> Connect strictly to your configured bucket and honor Wi-Fi-only backup constraints.</li>
-          <li><strong><code>READ_MEDIA_IMAGES</code> / <code>READ_MEDIA_VIDEO</code> (and legacy <code>READ_EXTERNAL_STORAGE</code> on Android 12 and below):</strong> Scan and back up photos/videos matching rules you enable, and reconcile already-present local files after a restore.</li>
-          <li><strong><code>POST_NOTIFICATIONS</code> (optional):</strong> Display quiet active transfer progress and completion/error alerts (generic redacted text on lock screen).</li>
-          <li><strong><code>MANAGE_EXTERNAL_STORAGE</code> (<code>foss</code> flavor ONLY, optional):</strong> Allows full-filesystem backup (such as <code>Downloads/</code>) on direct GitHub Release builds. This permission is <strong>strictly excluded</strong> from Google Play (<code>play</code>) builds.</li>
-          <li><strong>Biometric Unlock (optional):</strong> Uses Android's system <code>BiometricPrompt</code> locally on your device. Biometric data is never accessed or transmitted by CipherSilo.</li>
-        </ul>
-      </section>
-
-      <section class="card">
-        <h2>5. Local Key Storage &amp; Credential Manager</h2>
-        <p>
-          API keys and cached encryption keys are stored encrypted using Android Keystore
-          (StrongBox when available, TEE fallback). Android Auto Backup is disabled
-          (<code>android:allowBackup="false"</code>) so secrets are never copied to Google Drive backups.
-        </p>
-        <p>
-          If you opt in to saving your Vault Passphrase via Android Credential Manager, <strong>only
-          the Vault Passphrase</strong> is handed to your chosen password manager. Your 24-word BIP39
-          recovery phrase is never sent to any password manager.
-        </p>
-      </section>
-
-      <section class="card">
-        <h2>6. Contact &amp; Source Verification</h2>
-        <p>
-          CipherSilo is maintained by <strong>Caleb MS Group (@caleb-ms)</strong> and licensed under
-          the MIT License. Inspect the source code or ask privacy questions at
-          <a href="https://github.com/caleb-ms/ciphersilo/issues">github.com/caleb-ms/ciphersilo/issues</a>.
-        </p>
-      </section>
-    </div>
-  </main>
-
-  <footer class="site-footer">
-    <div class="footer-inner">
-      <div>
-        <strong>CipherSilo</strong> &bull; MIT License &bull;
-        Built by <a href="https://github.com/caleb-ms">Caleb MS Group (@caleb-ms)</a>
       </div>
-      <div class="footer-links">
-        <a href="/setup/">Setup Guides</a>
-        <a href="/crypto/">Crypto Spec</a>
-        <a href="/disclaimer/">Disclaimer</a>
-        <a href="/privacy/">Privacy Policy</a>
-        <a href="https://github.com/caleb-ms/ciphersilo">GitHub</a>
-        <a href="https://github.com/caleb-ms/ciphersilo/issues">Issues</a>
+    </header>
+
+    <main>
+      <div class="page-hero">
+        <h1>Privacy Policy</h1>
+        <p class="subtitle">
+          Last updated: December 22, 2026 &bull; Developer:
+          <strong>Caleb MS Group (@caleb-ms)</strong>
+        </p>
       </div>
-    </div>
-  </footer>
-</body>
+
+      <div class="stack">
+        <section class="card">
+          <h2>1. Zero Developer Data Collection</h2>
+          <p>
+            CipherSilo operates with
+            <strong>zero developer-owned backend servers</strong>. The app does
+            not collect, transmit, store, or sell personal data, analytics,
+            telemetry, advertising identifiers, or crash reports to the
+            developer or any third-party analytics SDK.
+          </p>
+        </section>
+
+        <section class="card">
+          <h2>2. Google Play Data Safety Summary</h2>
+          <div class="table-wrap" style="margin-top: 0.75rem">
+            <table>
+              <thead>
+                <tr>
+                  <th>Data Category</th>
+                  <th>Collected by Developer</th>
+                  <th>Shared with Third Parties</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Photos, Videos &amp; Files</td>
+                  <td>No</td>
+                  <td>
+                    No (encrypted on device; sent only to your own bucket)
+                  </td>
+                </tr>
+                <tr>
+                  <td>Bucket Credentials / API Keys</td>
+                  <td>No</td>
+                  <td>No (encrypted locally in Android Keystore)</td>
+                </tr>
+                <tr>
+                  <td>Analytics / Telemetry / Crash Logs</td>
+                  <td>No</td>
+                  <td>No</td>
+                </tr>
+                <tr>
+                  <td>Advertising IDs</td>
+                  <td>No</td>
+                  <td>No</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>3. Direct Phone-to-Bucket Data Flow</h2>
+          <p>
+            Network requests go exclusively to the S3-compatible bucket endpoint
+            you configure (such as Backblaze B2, Cloudflare R2, AWS S3, or
+            self-hosted MinIO). File contents, thumbnails, filenames, and folder
+            names are encrypted locally before upload using
+            <code>xchacha20poly1305-argon2id-blake3-v1</code>.
+          </p>
+          <p>
+            Your chosen cloud provider processes encrypted requests under its
+            own privacy policy and terms of service. See our
+            <a href="/disclaimer/">Limitations &amp; Disclaimer</a> page for
+            metadata visibility details.
+          </p>
+        </section>
+
+        <section class="card">
+          <h2>4. Android Permissions Explained</h2>
+          <ul>
+            <li>
+              <strong
+                ><code>INTERNET</code> /
+                <code>ACCESS_NETWORK_STATE</code>:</strong
+              >
+              Connect strictly to your configured bucket and honor Wi-Fi-only
+              backup constraints.
+            </li>
+            <li>
+              <strong
+                ><code>READ_MEDIA_IMAGES</code> /
+                <code>READ_MEDIA_VIDEO</code> (and legacy
+                <code>READ_EXTERNAL_STORAGE</code> on Android 12 and
+                below):</strong
+              >
+              Scan and back up photos/videos matching rules you enable, and
+              reconcile already-present local files after a restore.
+            </li>
+            <li>
+              <strong><code>POST_NOTIFICATIONS</code> (optional):</strong>
+              Display quiet active transfer progress and completion/error alerts
+              (generic redacted text on lock screen).
+            </li>
+            <li>
+              <strong
+                ><code>MANAGE_EXTERNAL_STORAGE</code> (<code>foss</code> flavor
+                ONLY, optional):</strong
+              >
+              Allows full-filesystem backup (such as <code>Downloads/</code>) on
+              direct GitHub Release builds. This permission is
+              <strong>strictly excluded</strong> from Google Play
+              (<code>play</code>) builds.
+            </li>
+            <li>
+              <strong>Biometric Unlock (optional):</strong> Uses Android's
+              system <code>BiometricPrompt</code> locally on your device.
+              Biometric data is never accessed or transmitted by CipherSilo.
+            </li>
+          </ul>
+        </section>
+
+        <section class="card">
+          <h2>5. Local Key Storage &amp; Credential Manager</h2>
+          <p>
+            API keys and cached encryption keys are stored encrypted using
+            Android Keystore (StrongBox when available, TEE fallback). Android
+            Auto Backup is disabled (<code>android:allowBackup="false"</code>)
+            so secrets are never copied to Google Drive backups.
+          </p>
+          <p>
+            If you opt in to saving your Vault Passphrase via Android Credential
+            Manager, <strong>only the Vault Passphrase</strong> is handed to
+            your chosen password manager. Your 24-word BIP39 recovery phrase is
+            never sent to any password manager.
+          </p>
+        </section>
+
+        <section class="card">
+          <h2>6. Contact &amp; Source Verification</h2>
+          <p>
+            CipherSilo is maintained by
+            <strong>Caleb MS Group (@caleb-ms)</strong> and licensed under the
+            MIT License. Inspect the source code or ask privacy questions at
+            <a href="https://github.com/caleb-ms/ciphersilo/issues"
+              >github.com/caleb-ms/ciphersilo/issues</a
+            >.
+          </p>
+        </section>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <div>
+          <strong>CipherSilo</strong> &bull; MIT License &bull; Built by
+          <a href="https://github.com/caleb-ms">Caleb MS Group (@caleb-ms)</a>
+        </div>
+        <div class="footer-links">
+          <a href="/setup/">Setup Guides</a>
+          <a href="/crypto/">Crypto Spec</a>
+          <a href="/disclaimer/">Disclaimer</a>
+          <a href="/privacy/">Privacy Policy</a>
+          <a href="https://github.com/caleb-ms/ciphersilo">GitHub</a>
+          <a href="https://github.com/caleb-ms/ciphersilo/issues">Issues</a>
+        </div>
+      </div>
+    </footer>
+  </body>
 </html>
