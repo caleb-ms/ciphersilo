@@ -77,7 +77,7 @@
       <div class="hero-meta">
         <span>&#128274; XChaCha20-Poly1305 + Argon2id</span>
         <span>&#128230; Dual flavor: Play &amp; GMS-free FOSS</span>
-        <span>&#9989; Verified live on Backblaze B2 &amp; Cloudflare R2</span>
+        <span>&#9989; Verified live on Backblaze B2, Cloudflare R2 &amp; AWS S3</span>
       </div>
     </section>
 
@@ -361,7 +361,7 @@
         <article class="card provider-card">
           <div class="provider-top">
             <h3>AWS S3 Standard</h3>
-            <span class="badge badge-pending">Supported · Live test pending</span>
+            <span class="badge badge-verified">&#10003; Verified Live (Android 16)</span>
           </div>
           <div class="provider-price-line">$23.00 <span>/ TB-month · <code>us-east-1</code> reference rate</span></div>
           <p>Supported via region preset, SigV4 virtual-hosted endpoints, <code>Content-MD5</code> batch deletes, and scoped IAM guide.</p>
@@ -392,7 +392,7 @@
       </div>
 
       <div class="table-wrap">
-        <table>
+        <table class="pricing-table">
           <thead>
             <tr>
               <th>Provider</th>
@@ -407,7 +407,7 @@
             <tr class="row-highlight">
               <td>
                 <strong>Backblaze B2</strong><br />
-                <span class="badge badge-verified" style="margin-top:4px">Lowest Cloud $/TB</span>
+                <span class="badge badge-verified table-badge">Lowest Cloud $/TB</span>
               </td>
               <td class="price-mono">$0.00695</td>
               <td class="price-mono">$6.95/mo</td>
@@ -421,40 +421,40 @@
             <tr>
               <td>
                 <strong>Cloudflare R2</strong><br />
-                <span class="badge badge-verified" style="margin-top:4px">$0 Egress</span>
+                <span class="badge badge-verified table-badge">$0 Egress</span>
               </td>
               <td class="price-mono">$0.015</td>
               <td class="price-mono">$15.00/mo</td>
               <td class="price-mono">$180.00/yr</td>
               <td>10 GB free · <strong>Unlimited $0 egress</strong> worldwide</td>
               <td>
-                <span class="savings-positive">Save $8.00/mo ($96.00/yr)</span> vs. AWS S3<br />
-                <span class="mock-muted" style="font-size:0.84rem">+ $0 restore/streaming egress fees</span>
+                <span class="savings-positive">Save $8.00/mo ($96.00/yr)</span> vs. AWS S3
+                <span class="table-sub">+ $0 restore/streaming egress fees</span>
               </td>
             </tr>
             <tr>
               <td>
                 <strong>AWS S3 Standard</strong><br />
-                <span class="badge badge-pending" style="margin-top:4px">Enterprise Baseline</span>
+                <span class="badge badge-pending table-badge">Enterprise Baseline</span>
               </td>
               <td class="price-mono">$0.023</td>
               <td class="price-mono">$23.00/mo</td>
               <td class="price-mono">$276.00/yr</td>
               <td>Pay-as-you-go · $0.09/GB egress after 100 GB/mo free</td>
-              <td>Baseline reference rate<br /><span style="font-size:0.84rem;color:var(--text-muted)">(1 TB full restore egress ≈ $81 extra)</span></td>
+              <td>Baseline reference rate<span class="table-sub">(1 TB full restore egress ≈ $81 extra)</span></td>
             </tr>
             <tr>
               <td>
                 <strong>Self-Hosted MinIO</strong><br />
-                <span class="badge badge-neutral" style="margin-top:4px">Your Hardware</span>
+                <span class="badge badge-neutral table-badge">Your Hardware</span>
               </td>
               <td class="price-mono">$0.00</td>
               <td class="price-mono">$0.00/mo</td>
               <td class="price-mono">$0.00/yr</td>
               <td>Your local drive / LAN · No cloud egress bill</td>
               <td>
-                <span class="savings-positive">Save $83.40–$276.00/yr</span> in cloud fees<br />
-                <span style="font-size:0.84rem;color:var(--text-muted)">(excludes hardware &amp; electricity)</span>
+                <span class="savings-positive">Save $83.40–$276.00/yr</span> in cloud fees
+                <span class="table-sub">(excludes hardware &amp; electricity)</span>
               </td>
             </tr>
           </tbody>

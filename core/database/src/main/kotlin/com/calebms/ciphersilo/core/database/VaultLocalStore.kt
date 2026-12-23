@@ -43,6 +43,7 @@ interface VaultLocalStore {
     suspend fun upsertFolder(folder: VaultFolder)
 
     fun observeActiveFiles(folderId: String): Flow<List<VaultFile>>
+    fun observeAllActiveFiles(): Flow<List<VaultFile>>
     suspend fun getFileRecordById(fileId: String): StoredFileRecord?
     suspend fun findActiveFileByContentHash(contentHashHex: String): VaultFile?
     suspend fun getAllFileRecordsIncludingDeleted(): List<StoredFileRecord>

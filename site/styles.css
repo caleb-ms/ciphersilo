@@ -305,15 +305,19 @@ main {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   font-weight: 700;
+  line-height: 1.25;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--accent-text);
   background: var(--accent-soft);
-  padding: 0.28rem 0.75rem;
+  padding: 0.32rem 0.8rem;
   border-radius: var(--radius-pill);
   margin-bottom: 0.9rem;
+  white-space: normal;
+  text-align: left;
+  max-width: 100%;
 }
 
 h1 {
@@ -435,15 +439,19 @@ h3 {
 }
 
 .pill-soon {
-  font-size: 0.7rem;
+  font-size: 0.68rem;
   font-weight: 700;
+  line-height: 1.1;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   background: var(--bg-soft);
   color: var(--text-muted);
-  border: 1px solid var(--border);
-  padding: 0.16rem 0.45rem;
+  border: 1px solid var(--border-strong);
+  padding: 0.22rem 0.52rem;
   border-radius: var(--radius-pill);
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
 }
 
 .hero-tertiary {
@@ -467,11 +475,14 @@ h3 {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  padding: 0.22rem 0.62rem;
+  padding: 0.26rem 0.66rem;
   border-radius: var(--radius-pill);
-  font-size: 0.75rem;
+  font-size: 0.74rem;
   font-weight: 700;
+  line-height: 1.2;
   letter-spacing: 0.02em;
+  white-space: nowrap;
+  vertical-align: middle;
 }
 
 .badge-verified {
@@ -813,6 +824,7 @@ h3 {
 .table-wrap {
   width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--bg-elev);
@@ -821,9 +833,14 @@ h3 {
 
 table {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: 0.92rem;
-  min-width: 680px;
+  min-width: 500px;
+}
+
+table.pricing-table {
+  min-width: 720px;
 }
 
 thead {
@@ -832,9 +849,13 @@ thead {
 
 th, td {
   text-align: left;
-  padding: 0.85rem 1rem;
+  padding: 0.92rem 1.05rem;
   border-bottom: 1px solid var(--border);
   vertical-align: top;
+}
+
+thead th {
+  vertical-align: middle;
 }
 
 tbody tr:last-child td {
@@ -842,12 +863,36 @@ tbody tr:last-child td {
 }
 
 th {
-  font-size: 0.8rem;
+  font-size: 0.76rem;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.06em;
   color: var(--text-muted);
   font-weight: 700;
   white-space: nowrap;
+}
+
+.table-sub {
+  display: block;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+  line-height: 1.4;
+}
+
+.table-badge {
+  display: inline-flex;
+  margin-top: 5px;
+}
+
+@media (max-width: 600px) {
+  th, td {
+    padding: 0.74rem 0.85rem;
+    font-size: 0.86rem;
+  }
+
+  .card {
+    padding: 1.15rem;
+  }
 }
 
 .row-highlight {

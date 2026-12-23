@@ -61,6 +61,13 @@ class InMemoryVaultLocalStore : VaultLocalStore {
                 .sortedWith(compareByDescending<VaultFile> { it.originalCreatedAtEpochMs }.thenBy { it.displayName })
         }
 
+    override fun observeAllActiveFiles(): Flow<List<VaultFile>> =
+        files.map { map ->
+            map.values.map { it.file }
+                .filter { !it.isDeleted }
+                .sortedWith(compareByDescending<VaultFile> { it.originalCreatedAtEpochMs }.thenBy { it.displayName })
+        }
+
     override suspend fun getFileRecordById(fileId: String): StoredFileRecord? = files.value[fileId]
 
     override suspend fun findActiveFileByContentHash(contentHashHex: String): VaultFile? =

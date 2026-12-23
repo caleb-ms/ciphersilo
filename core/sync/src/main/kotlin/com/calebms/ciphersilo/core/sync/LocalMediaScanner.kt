@@ -7,12 +7,76 @@ import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import com.calebms.ciphersilo.core.model.BackupRule
 import com.calebms.ciphersilo.core.model.BackupSourceType
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import java.net.URLConnection
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.util.Locale
+
+private val EXTENSION_MIME_MAP = mapOf(
+    "md" to "text/markdown",
+    "markdown" to "text/markdown",
+    "txt" to "text/plain",
+    "json" to "application/json",
+    "csv" to "text/csv",
+    "xml" to "application/xml",
+    "pdf" to "application/pdf",
+    "doc" to "application/msword",
+    "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "xls" to "application/vnd.ms-excel",
+    "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "ppt" to "application/vnd.ms-powerpoint",
+    "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "zip" to "application/zip",
+    "mp3" to "audio/mpeg",
+    "m4a" to "audio/mp4",
+    "aac" to "audio/mp4",
+    "wav" to "audio/wav",
+    "ogg" to "audio/ogg",
+    "opus" to "audio/ogg",
+    "flac" to "audio/flac",
+    "amr" to "audio/amr",
+    "wma" to "audio/x-ms-wma",
+    "weba" to "audio/webm",
+    "jpg" to "image/jpeg",
+    "jpeg" to "image/jpeg",
+    "png" to "image/png",
+    "webp" to "image/webp",
+    "gif" to "image/gif",
+    "heic" to "image/heic",
+    "heif" to "image/heif",
+    "avif" to "image/avif",
+    "dng" to "image/x-adobe-dng",
+    "mp4" to "video/mp4",
+    "m4v" to "video/mp4",
+    "mkv" to "video/x-matroska",
+    "mov" to "video/quicktime",
+    "webm" to "video/webm",
+    "3gp" to "video/3gpp"
+)
+
+/**
+ * Resolves a useful MIME type from ContentResolver output, falling back to extension lookup
+ * when the provider returns null, blank, or generic `application/octet-stream`.
+ */
+fun inferMimeTypeFromFileName(fileName: String, contentResolverType: String? = null): String {
+    val cleanResolver = contentResolverType?.trim()?.lowercase(Locale.ROOT)
+    if (!cleanResolver.isNullOrEmpty() && cleanResolver != "application/octet-stream") {
+        return cleanResolver
+    }
+    val ext = fileName.substringAfterLast('.', "").trim().lowercase(Locale.ROOT)
+    if (ext.isNotEmpty()) {
+        EXTENSION_MIME_MAP[ext]?.let { return it }
+    }
+    return URLConnection.guessContentTypeFromName(fileName)?.trim()?.lowercase(Locale.ROOT)
+        ?.takeIf { it.isNotEmpty() }
+        ?: "application/octet-stream"
+}
 
 data class LocalMediaCandidate(
     val localUri: String,
@@ -31,6 +95,7 @@ data class LocalMediaCandidate(
 interface LocalMediaSource {
     suspend fun scanRule(rule: BackupRule): List<LocalMediaCandidate>
     suspend fun scanAllAccessibleMatchingSizes(targetSizesBytes: Set<Long>): List<LocalMediaCandidate> = emptyList()
+    suspend fun resolveDocumentMetadata(localUri: String): LocalMediaCandidate? = null
     suspend fun exists(localUri: String): Boolean
     fun openInputStream(localUri: String): InputStream
 }
@@ -150,6 +215,108 @@ class AndroidMediaStoreScanner(
             }
         }
         return results
+    }
+
+    override suspend fun resolveDocumentMetadata(localUri: String): LocalMediaCandidate? {
+        return try {
+        val nowMs = System.currentTimeMillis()
+        when {
+            localUri.startsWith("content://") -> {
+                val uri = Uri.parse(localUri)
+                var displayName: String? = null
+                var sizeBytes: Long? = null
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                            displayName = cursor.getString(nameIdx)?.trim()?.takeIf { it.isNotEmpty() }
+                        }
+                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                            val queried = cursor.getLong(sizeIdx)
+                            if (queried > 0L) sizeBytes = queried
+                        }
+                    }
+                }
+                if (sizeBytes == null) {
+                    sizeBytes = runCatching {
+                        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                            val len = afd.length
+                            if (len >= 0L) len else null
+                        }
+                    }.getOrNull()
+                }
+                if (sizeBytes == null) {
+                    sizeBytes = runCatching {
+                        openInputStream(localUri).use { input ->
+                            val buf = ByteArray(64 * 1024)
+                            var total = 0L
+                            while (true) {
+                                val r = input.read(buf)
+                                if (r == -1) break
+                                total += r.toLong()
+                            }
+                            total
+                        }
+                    }.getOrNull()
+                }
+                val resolvedName = displayName ?: run {
+                    val decoded = runCatching {
+                        URLDecoder.decode(uri.lastPathSegment.orEmpty(), StandardCharsets.UTF_8.name())
+                    }.getOrDefault(uri.lastPathSegment.orEmpty())
+                    decoded.substringAfterLast('/').substringAfterLast(':').ifBlank { "Selected file" }
+                }
+                val resolvedMime = inferMimeTypeFromFileName(
+                    fileName = resolvedName,
+                    contentResolverType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+                )
+                LocalMediaCandidate(
+                    localUri = localUri,
+                    displayName = resolvedName,
+                    mimeType = resolvedMime,
+                    sizeBytes = (sizeBytes ?: 0L).coerceAtLeast(0L),
+                    dateAddedEpochMs = nowMs,
+                    dateModifiedEpochSec = nowMs / 1000L,
+                    relativePath = ""
+                )
+            }
+            localUri.startsWith("file://") -> {
+                val path = Uri.parse(localUri).path ?: return null
+                val file = File(path)
+                if (!file.exists()) return null
+                LocalMediaCandidate(
+                    localUri = localUri,
+                    displayName = file.name.ifBlank { "Selected file" },
+                    mimeType = inferMimeTypeFromFileName(file.name),
+                    sizeBytes = file.length().coerceAtLeast(0L),
+                    dateAddedEpochMs = file.lastModified().takeIf { it > 0L } ?: nowMs,
+                    dateModifiedEpochSec = (file.lastModified().takeIf { it > 0L } ?: nowMs) / 1000L,
+                    relativePath = file.parent.orEmpty()
+                )
+            }
+            else -> {
+                val file = File(localUri)
+                if (!file.exists()) return null
+                LocalMediaCandidate(
+                    localUri = localUri,
+                    displayName = file.name.ifBlank { "Selected file" },
+                    mimeType = inferMimeTypeFromFileName(file.name),
+                    sizeBytes = file.length().coerceAtLeast(0L),
+                    dateAddedEpochMs = file.lastModified().takeIf { it > 0L } ?: nowMs,
+                    dateModifiedEpochSec = (file.lastModified().takeIf { it > 0L } ?: nowMs) / 1000L,
+                    relativePath = file.parent.orEmpty()
+                )
+            }
+        }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     override suspend fun exists(localUri: String): Boolean = try {

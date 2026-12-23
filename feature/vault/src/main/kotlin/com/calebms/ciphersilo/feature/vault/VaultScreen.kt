@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -55,6 +56,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.ViewList
@@ -120,6 +122,7 @@ fun VaultScreen(
     onRequestMediaPermissionAndScan: () -> Unit = {},
     onOpenPhotoViewer: (photos: List<VaultFile>, initialFileId: String) -> Unit = { _, _ -> },
     onOpenVideoPlayer: (file: VaultFile) -> Unit = {},
+    onOpenAudioPlayer: (file: VaultFile) -> Unit = {},
     onShowSnackbar: (String) -> Unit = {},
     onShowUndoSnackbar: (message: String, actionLabel: String, onAction: () -> Unit) -> Unit = { msg, _, _ ->
         onShowSnackbar(msg)
@@ -131,34 +134,58 @@ fun VaultScreen(
     val reconcileProgress by controller.reconcileProgress.collectAsState()
     val folders by controller.childFolders.collectAsState(initial = emptyList())
     val allFolders by controller.allFolders.collectAsState(initial = emptyList())
+    val allFilesGlobal by controller.allFiles.collectAsState(initial = emptyList())
     val allFilesInFolder by controller.filesInCurrentFolder.collectAsState(initial = emptyList())
     val pendingUploads by controller.pendingUploadsInCurrentFolder.collectAsState(initial = emptyList())
     val cloudOnlyCountInFolder = remember(allFilesInFolder) {
         allFilesInFolder.count { it.localPresenceState == LocalPresenceState.CLOUD_ONLY }
     }
 
-    val filterCounts = remember(allFilesInFolder) {
+    val searchResults = remember(allFilesGlobal, allFolders, uiState.searchQuery, uiState.activeFilter, uiState.isShowingSearchResults) {
+        if (uiState.isShowingSearchResults) {
+            filterGlobalVaultSearch(allFilesGlobal, allFolders, uiState.searchQuery, uiState.activeFilter)
+        } else {
+            VaultSearchResults(emptyList(), emptyList())
+        }
+    }
+
+    val countSourceFiles = if (uiState.isShowingSearchResults) {
+        remember(allFilesGlobal, uiState.searchQuery) {
+            filterGlobalVaultSearch(allFilesGlobal, allFolders, uiState.searchQuery, VaultMediaFilter.ALL).files
+        }
+    } else {
+        allFilesInFolder
+    }
+
+    val filterCounts = remember(countSourceFiles) {
         val counts = mutableMapOf(
-            VaultMediaFilter.ALL to allFilesInFolder.size,
+            VaultMediaFilter.ALL to countSourceFiles.size,
             VaultMediaFilter.PHOTOS to 0,
             VaultMediaFilter.VIDEOS to 0,
+            VaultMediaFilter.AUDIO to 0,
             VaultMediaFilter.FILES to 0
         )
-        for (file in allFilesInFolder) {
+        for (file in countSourceFiles) {
             val cat = classifyVaultFile(file)
             counts[cat] = (counts[cat] ?: 0) + 1
         }
         counts.toMap()
     }
 
-    val visibleFiles = remember(allFilesInFolder, uiState.activeFilter) {
-        allFilesInFolder.filter { uiState.activeFilter.matches(it) }
+    val visibleFolders = if (uiState.isShowingSearchResults) searchResults.folders else folders
+    val visibleFiles = if (uiState.isShowingSearchResults) {
+        searchResults.files
+    } else {
+        remember(allFilesInFolder, uiState.activeFilter) {
+            allFilesInFolder.filter { uiState.activeFilter.matches(it) }
+        }
     }
     val visiblePhotos = remember(visibleFiles) {
         visibleFiles.filter { classifyVaultFile(it) == VaultMediaFilter.PHOTOS }
     }
-    val selectedFiles = remember(allFilesInFolder, uiState.selectedFileIds) {
-        allFilesInFolder.filter { it.fileId in uiState.selectedFileIds }
+    val selectionSource = if (uiState.isShowingSearchResults) allFilesGlobal else allFilesInFolder
+    val selectedFiles = remember(selectionSource, uiState.selectedFileIds) {
+        selectionSource.filter { it.fileId in uiState.selectedFileIds }
     }
     val hasSelectedCloudOnly = remember(selectedFiles) {
         selectedFiles.any { it.localPresenceState == LocalPresenceState.CLOUD_ONLY }
@@ -189,12 +216,12 @@ fun VaultScreen(
         }
     }
 
-    // BackHandler precedence: exit selection -> navigate up -> default system back.
-    BackHandler(enabled = uiState.isSelectionMode || uiState.canNavigateUp) {
-        if (uiState.isSelectionMode) {
-            controller.clearSelection()
-        } else {
-            controller.navigateUp()
+    // BackHandler precedence: exit selection -> exit search -> navigate up -> default system back.
+    BackHandler(enabled = uiState.isSelectionMode || uiState.isSearchActive || uiState.canNavigateUp) {
+        when {
+            uiState.isSelectionMode -> controller.clearSelection()
+            uiState.isSearchActive -> controller.closeSearch()
+            else -> controller.navigateUp()
         }
     }
 
@@ -420,6 +447,7 @@ fun VaultScreen(
             when (classifyVaultFile(file)) {
                 VaultMediaFilter.PHOTOS -> onOpenPhotoViewer(visiblePhotos, file.fileId)
                 VaultMediaFilter.VIDEOS -> onOpenVideoPlayer(file)
+                VaultMediaFilter.AUDIO -> onOpenAudioPlayer(file)
                 VaultMediaFilter.FILES, VaultMediaFilter.ALL -> {
                     if (file.localPresenceState == LocalPresenceState.LOCAL_AND_BACKED_UP && file.localUri != null) {
                         onOpenLocalFile(file.localUri!!)
@@ -456,6 +484,34 @@ fun VaultScreen(
                 onDownload = { triggerDownloadWithMeteredCheck(selectedFiles, true) },
                 onDelete = { deleteFilesConfirmTargets = selectedFiles }
             )
+        } else if (uiState.isSearchActive) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .padding(top = 10.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                IconButton(onClick = { controller.closeSearch() }) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Close search")
+                }
+                OutlinedTextField(
+                    value = uiState.searchQuery,
+                    onValueChange = { controller.updateSearchQuery(it) },
+                    placeholder = { Text("Search all folders & files…") },
+                    singleLine = true,
+                    trailingIcon = {
+                        if (uiState.searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { controller.updateSearchQuery("") }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f)
+                )
+            }
         } else {
             Row(
                 modifier = Modifier
@@ -463,7 +519,7 @@ fun VaultScreen(
                     .padding(horizontal = 16.dp)
                     .padding(top = 14.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 if (uiState.canNavigateUp) {
                     IconButton(onClick = { controller.navigateUp() }) {
@@ -486,6 +542,9 @@ fun VaultScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+                IconButton(onClick = { controller.openSearch() }) {
+                    Icon(Icons.Rounded.Search, contentDescription = "Search vault")
                 }
                 IconButton(onClick = { controller.toggleViewMode() }) {
                     Icon(
@@ -512,7 +571,7 @@ fun VaultScreen(
                 FilterChip(
                     selected = selected,
                     onClick = {
-                        val matchingIds = allFilesInFolder
+                        val matchingIds = countSourceFiles
                             .filter { filter.matches(it) }
                             .map { it.fileId }
                             .toSet()
@@ -594,7 +653,39 @@ fun VaultScreen(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-            if (uiState.viewMode == VaultViewMode.GRID) {
+            if (uiState.isShowingSearchResults) {
+                VaultListContent(
+                    folders = visibleFolders,
+                    files = visibleFiles,
+                    totalFilesInFolder = countSourceFiles.size,
+                    activeFilter = uiState.activeFilter,
+                    currentFolderName = "search results",
+                    pendingUploads = emptyList(),
+                    selectedFileIds = uiState.selectedFileIds,
+                    isSelectionMode = uiState.isSelectionMode,
+                    allFoldersForPaths = allFolders,
+                    showLocationSubtitle = true,
+                    onOpenFolder = { controller.openFolderFromSearch(it, allFolders) },
+                    onMoveFolder = { moveTarget = MoveTarget.Folder(it) },
+                    onRenameFolder = {
+                        renameText = it.name
+                        renameTarget = it
+                    },
+                    onDeleteFolder = { scope.launch { controller.requestDeleteFolder(it.folderId) } },
+                    onFileClick = handleFileTap,
+                    onFileLongPress = { controller.toggleSelectFile(it.fileId) },
+                    cloudThumbnailSource = cloudThumbnailSource,
+                    loadCloudThumbnailsOnMobileData = loadCloudThumbnailsOnMobileData,
+                    onOpenLocalFile = onOpenLocalFile,
+                    onDownloadFile = { file -> triggerDownloadWithMeteredCheck(listOf(file), false) },
+                    onMoveFile = { file ->
+                        moveTarget = MoveTarget.Files(listOf(file.fileId), file.folderId)
+                    },
+                    onInfoFile = { infoSheetFile = it },
+                    onDeleteFile = { deleteFilesConfirmTargets = listOf(it) },
+                    onShowAllItems = { controller.setFilter(VaultMediaFilter.ALL) }
+                )
+            } else if (uiState.viewMode == VaultViewMode.GRID) {
                 VaultGridContent(
                     folders = folders,
                     files = visibleFiles,
@@ -831,6 +922,8 @@ private fun VaultListContent(
     pendingUploads: List<TransferTask>,
     selectedFileIds: Set<String>,
     isSelectionMode: Boolean,
+    allFoldersForPaths: List<VaultFolder> = emptyList(),
+    showLocationSubtitle: Boolean = false,
     onOpenFolder: (VaultFolder) -> Unit,
     onMoveFolder: (VaultFolder) -> Unit,
     onRenameFolder: (VaultFolder) -> Unit,
@@ -852,8 +945,12 @@ private fun VaultListContent(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         items(items = folders, key = { "folder-${it.folderId}" }) { folder ->
+            val parentLocation = if (showLocationSubtitle && folder.parentId != null) {
+                "In ${resolveFolderPath(allFoldersForPaths, folder.parentId!!).replace(" / ", " › ")}"
+            } else null
             FolderRowCard(
                 folder = folder,
+                locationSubtitle = parentLocation,
                 onClick = { onOpenFolder(folder) },
                 onMove = { onMoveFolder(folder) },
                 onRename = { onRenameFolder(folder) },
@@ -863,10 +960,14 @@ private fun VaultListContent(
 
         if (files.isNotEmpty()) {
             items(items = files, key = { "file-${it.fileId}" }) { file ->
+                val locationSubtitle = if (showLocationSubtitle) {
+                    "In ${resolveFolderPath(allFoldersForPaths, file.folderId).replace(" / ", " › ")}"
+                } else null
                 VaultListFileCard(
                     file = file,
                     isSelected = file.fileId in selectedFileIds,
                     isSelectionMode = isSelectionMode,
+                    locationSubtitle = locationSubtitle,
                     cloudThumbnailSource = cloudThumbnailSource,
                     loadCloudThumbnailsOnMobileData = loadCloudThumbnailsOnMobileData,
                     onClick = { onFileClick(file) },
@@ -899,7 +1000,17 @@ private fun VaultListContent(
 
         if (folders.isEmpty() && totalFilesInFolder == 0 && pendingUploads.isEmpty()) {
             item(key = "empty-state") {
-                EmptyFolderCard()
+                if (showLocationSubtitle) {
+                    Text(
+                        text = "No matching folders or files found.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp)
+                    )
+                } else {
+                    EmptyFolderCard()
+                }
             }
         }
 
@@ -912,6 +1023,7 @@ private fun VaultListContent(
 @Composable
 private fun FolderRowCard(
     folder: VaultFolder,
+    locationSubtitle: String? = null,
     onClick: () -> Unit,
     onMove: () -> Unit,
     onRename: () -> Unit,
@@ -944,13 +1056,23 @@ private fun FolderRowCard(
                     modifier = Modifier.size(22.dp)
                 )
             }
-            Text(
-                text = folder.name,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = folder.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                locationSubtitle?.let { loc ->
+                    Text(
+                        text = loc,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
             if (!folder.isMainRoot) {
                 Box {
                     IconButton(onClick = { menuOpen = true }) {
@@ -1188,6 +1310,7 @@ private fun VaultListFileCard(
     file: VaultFile,
     isSelected: Boolean,
     isSelectionMode: Boolean,
+    locationSubtitle: String? = null,
     cloudThumbnailSource: CloudThumbnailSource?,
     loadCloudThumbnailsOnMobileData: Boolean,
     onClick: () -> Unit,
@@ -1359,6 +1482,15 @@ private fun VaultListFileCard(
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
                         )
                     }
+                }
+                locationSubtitle?.let { loc ->
+                    Text(
+                        text = loc,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
             if (!isSelectionMode) {
@@ -1556,6 +1688,7 @@ private fun EmptyFolderCard() {
 internal fun vaultFileIcon(mimeType: String, name: String): ImageVector = when (classifyMedia(mimeType, name)) {
     VaultMediaFilter.PHOTOS -> Icons.Rounded.Image
     VaultMediaFilter.VIDEOS -> Icons.Rounded.Videocam
+    VaultMediaFilter.AUDIO -> Icons.Rounded.AudioFile
     VaultMediaFilter.FILES, VaultMediaFilter.ALL -> Icons.Rounded.Description
 }
 

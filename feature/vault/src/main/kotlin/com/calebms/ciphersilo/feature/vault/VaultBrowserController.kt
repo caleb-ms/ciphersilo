@@ -42,10 +42,40 @@ data class MoveUndoEvent(
     val message: String
 )
 
+data class VaultSearchResults(
+    val folders: List<VaultFolder>,
+    val files: List<VaultFile>
+)
+
+/**
+ * Pure local case-insensitive substring search over Room-cached folders and files,
+ * composed with the active [VaultMediaFilter] (zero network / S3 operations).
+ */
+fun filterGlobalVaultSearch(
+    allFiles: List<VaultFile>,
+    allFolders: List<VaultFolder>,
+    query: String,
+    activeFilter: VaultMediaFilter
+): VaultSearchResults {
+    val needle = query.trim()
+    if (needle.isEmpty()) return VaultSearchResults(emptyList(), emptyList())
+    val matchingFolders = allFolders.filter { folder ->
+        !folder.isDeleted && folder.name.contains(needle, ignoreCase = true)
+    }
+    val matchingFiles = allFiles.filter { file ->
+        !file.isDeleted &&
+            file.displayName.contains(needle, ignoreCase = true) &&
+            activeFilter.matches(file)
+    }
+    return VaultSearchResults(folders = matchingFolders, files = matchingFiles)
+}
+
 data class VaultUiState(
     val breadcrumbs: List<Pair<String, String>> = listOf("main-root" to "Main"),
     val viewMode: VaultViewMode = VaultViewMode.LIST,
     val activeFilter: VaultMediaFilter = VaultMediaFilter.ALL,
+    val isSearchActive: Boolean = false,
+    val searchQuery: String = "",
     val selectedFileIds: Set<String> = emptySet(),
     val pendingDeletionWarning: FolderDeletionSummary? = null,
     val pendingUndoEvent: MoveUndoEvent? = null,
@@ -56,6 +86,7 @@ data class VaultUiState(
     val currentFolderName: String get() = breadcrumbs.last().second
     val canNavigateUp: Boolean get() = breadcrumbs.size > 1
     val isSelectionMode: Boolean get() = selectedFileIds.isNotEmpty()
+    val isShowingSearchResults: Boolean get() = isSearchActive && searchQuery.isNotBlank()
 }
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -73,6 +104,8 @@ class VaultBrowserController(
     }
 
     val allFolders: Flow<List<VaultFolder>> = repository.observeAllFolders()
+
+    val allFiles: Flow<List<VaultFile>> = repository.observeAllFiles()
 
     val filesInCurrentFolder: Flow<List<VaultFile>> = _state.flatMapLatest { s ->
         repository.observeFiles(s.currentFolderId)
@@ -127,6 +160,39 @@ class VaultBrowserController(
             is CipherSiloResult.Failure -> _state.update {
                 it.copy(isRefreshing = false, message = result.error.message)
             }
+        }
+    }
+
+    fun openSearch() {
+        _state.update { it.copy(isSearchActive = true, selectedFileIds = emptySet()) }
+    }
+
+    fun closeSearch() {
+        _state.update { it.copy(isSearchActive = false, searchQuery = "") }
+    }
+
+    fun updateSearchQuery(query: String) {
+        _state.update { it.copy(searchQuery = query) }
+    }
+
+    fun openFolderFromSearch(folder: VaultFolder, knownFolders: List<VaultFolder>) {
+        val byId = knownFolders.associateBy { it.folderId }
+        val crumbs = mutableListOf<Pair<String, String>>()
+        val visited = mutableSetOf<String>()
+        var current: VaultFolder? = folder
+        while (current != null && visited.add(current.folderId)) {
+            crumbs.add(current.folderId to current.name)
+            current = current.parentId?.let { byId[it] }
+        }
+        if (crumbs.isEmpty()) crumbs.add(folder.folderId to folder.name)
+        _state.update {
+            it.copy(
+                breadcrumbs = crumbs.asReversed(),
+                isSearchActive = false,
+                searchQuery = "",
+                selectedFileIds = emptySet(),
+                message = null
+            )
         }
     }
 

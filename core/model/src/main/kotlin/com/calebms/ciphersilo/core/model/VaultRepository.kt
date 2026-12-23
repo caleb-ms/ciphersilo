@@ -1,6 +1,7 @@
 package com.calebms.ciphersilo.core.model
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 
 /** Immutable snapshot of prior folder assignments enabling offline-safe Undo moves. */
 data class MoveUndoToken(
@@ -30,6 +31,8 @@ interface VaultRepository {
     fun observeAllFolders(): Flow<List<VaultFolder>> = observeFolders(null)
 
     fun observeFiles(folderId: String): Flow<List<VaultFile>>
+
+    fun observeAllFiles(): Flow<List<VaultFile>> = flowOf(emptyList())
 
     fun observeBackupRules(): Flow<List<BackupRule>>
 

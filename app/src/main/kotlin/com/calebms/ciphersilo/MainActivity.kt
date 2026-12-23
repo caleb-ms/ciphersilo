@@ -124,6 +124,7 @@ import com.calebms.ciphersilo.feature.rules.BackupRulesScreen
 import com.calebms.ciphersilo.feature.rules.RulesController
 import com.calebms.ciphersilo.feature.rules.SettingsController
 import com.calebms.ciphersilo.feature.rules.SettingsScreen
+import com.calebms.ciphersilo.feature.vault.AudioPlayerOverlay
 import com.calebms.ciphersilo.feature.vault.PhotoViewerOverlay
 import com.calebms.ciphersilo.feature.vault.VaultBrowserController
 import com.calebms.ciphersilo.feature.vault.VaultScreen
@@ -681,6 +682,7 @@ private fun UnlockedAppShell(
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var activePhotoViewer by remember(session) { mutableStateOf<Pair<List<VaultFile>, String>?>(null) }
     var activeVideoPlayer by remember(session) { mutableStateOf<VaultFile?>(null) }
+    var activeAudioPlayer by remember(session) { mutableStateOf<VaultFile?>(null) }
 
     val dashboardController = remember(session) { DashboardController(session.repository) }
     val vaultController = remember(session) { VaultBrowserController(session.repository) }
@@ -700,7 +702,7 @@ private fun UnlockedAppShell(
         )
     }
 
-    val anyViewerOpen = activePhotoViewer != null || activeVideoPlayer != null
+    val anyViewerOpen = activePhotoViewer != null || activeVideoPlayer != null || activeAudioPlayer != null
     LaunchedEffect(anyViewerOpen) {
         onMediaViewerOpenChanged(anyViewerOpen)
     }
@@ -812,6 +814,9 @@ private fun UnlockedAppShell(
                         onOpenVideoPlayer = { file ->
                             activeVideoPlayer = file
                         },
+                        onOpenAudioPlayer = { file ->
+                            activeAudioPlayer = file
+                        },
                         onShowSnackbar = showSnackbar,
                         onShowUndoSnackbar = showUndoSnackbar
                     )
@@ -905,6 +910,35 @@ private fun UnlockedAppShell(
                 },
                 onCreateFolder = { parentId, name ->
                     vaultController.createFolderInParent(parentId, name)
+                }
+            )
+        }
+
+        activeAudioPlayer?.let { audioFile ->
+            AudioPlayerOverlay(
+                file = audioFile,
+                allFolders = allFolders,
+                previewSource = session.previewSource,
+                flagSecureEnabled = blockViewerScreenshots,
+                restoreLightSystemBars = !useDarkTheme,
+                onClose = { activeAudioPlayer = null },
+                onDownloadFile = { file ->
+                    scope.launch { vaultController.downloadFile(file.fileId) }
+                },
+                onMoveFileToFolder = { fileId, destination ->
+                    scope.launch {
+                        vaultController.moveFilesWithUndo(
+                            fileIds = listOf(fileId),
+                            targetFolderId = destination.folderId,
+                            targetFolderName = destination.name
+                        )
+                    }
+                },
+                onCreateFolder = { parentId, name ->
+                    vaultController.createFolderInParent(parentId, name)
+                },
+                onDeleteFile = { file ->
+                    scope.launch { vaultController.deleteFile(file.fileId) }
                 }
             )
         }
