@@ -44,8 +44,8 @@ This checklist covers deploying the static site, signing tagged GitHub Releases 
    - `FOSS_KEY_PASSWORD` — key password
 5. Trigger a tagged release:
    ```bash
-   git tag -a v0.1.0 -m "CipherSilo v0.1.0"
-   git push origin v0.1.0
+   git tag -a v1.0.0 -m "CipherSilo v1.0.0"
+   git push origin v1.0.0
    ```
 6. `.github/workflows/release.yml` will automatically:
    - Run all JVM unit tests and live MinIO integration tests.
