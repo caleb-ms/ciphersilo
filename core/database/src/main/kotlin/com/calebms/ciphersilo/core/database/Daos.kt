@@ -49,6 +49,9 @@ interface FileDao {
     @Query("SELECT * FROM files WHERE isDeleted = 0 AND folderId = :folderId ORDER BY originalCreatedAt DESC, displayName ASC")
     fun observeActiveInFolder(folderId: String): Flow<List<FileEntity>>
 
+    @Query("SELECT * FROM files WHERE isDeleted = 0 ORDER BY originalCreatedAt DESC, displayName ASC")
+    fun observeAllActive(): Flow<List<FileEntity>>
+
     @Query("SELECT * FROM files WHERE fileId = :fileId LIMIT 1")
     suspend fun getById(fileId: String): FileEntity?
 

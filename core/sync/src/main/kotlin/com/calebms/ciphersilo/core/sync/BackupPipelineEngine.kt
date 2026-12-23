@@ -511,6 +511,164 @@ class BackupPipelineEngine(
         return deduplicated
     }
 
+    /**
+     * Resolves real SAF/document metadata, computes streaming BLAKE3 digest (deduplicating against
+     * existing active files), wraps a fresh per-file DEK, and persists a complete upload checkpoint
+     * BEFORE `AutoBackupWorker` begins. Returns `Success(null)` if the file is already backed up.
+     */
+    suspend fun prepareManualUploadTask(
+        masterKey: MasterKey,
+        localUri: String,
+        targetFolderId: String
+    ): CipherSiloResult<TransferTask?> = withContext(Dispatchers.IO) {
+        val now = clockEpochMs()
+        val candidate = resolveCandidateOrFallback(localUri, now)
+            ?: return@withContext CipherSiloResult.Failure(
+                CipherSiloError.SyncError.SourceUnavailable("Could not read the selected file.")
+            )
+        val mainRootId = localStore.getMainRootFolder()?.folderId ?: VaultBootstrapper.MAIN_ROOT_FOLDER_ID
+        val effectiveFolderId = targetFolderId.ifBlank { mainRootId }
+
+        val (hashHex, measuredBytes) = try {
+            computeStreamingBlake3AndLength { mediaSource.openInputStream(localUri) }
+        } catch (_: Throwable) {
+            return@withContext CipherSiloResult.Failure(
+                CipherSiloError.SyncError.SourceUnavailable("Could not read \"${candidate.displayName}\".")
+            )
+        }
+        val plainSize = if (candidate.sizeBytes > 0L) candidate.sizeBytes else measuredBytes
+
+        val existing = localStore.findActiveFileByContentHash(hashHex)
+        if (existing != null) {
+            val existingRec = localStore.getFileRecordById(existing.fileId)
+            if (existingRec != null) {
+                localStore.upsertFileRecord(
+                    existingRec.copy(
+                        file = existing.copy(
+                            localUri = localUri,
+                            localPresenceState = LocalPresenceState.LOCAL_AND_BACKED_UP,
+                            localLastCheckedAtEpochMs = now
+                        )
+                    )
+                )
+            }
+            return@withContext CipherSiloResult.Success(null)
+        }
+
+        val fileId = UUID.randomUUID().toString()
+        val blobId = crypto.generateBlobId()
+        val wrappedDek = crypto.generateFileDek().use { dek ->
+            when (val w = crypto.wrapFileDek(masterKey, fileId, blobId, dek)) {
+                is CipherSiloResult.Success -> w.value
+                is CipherSiloResult.Failure -> return@withContext w
+            }
+        }
+        val encryptedSize = CryptoConstants.computeEncryptedBlobSize(plainSize)
+        val checkpoint = UploadCheckpointDto(
+            blobId = blobId,
+            encryptedDekBase64 = wrappedDek,
+            encryptedSizeBytes = encryptedSize,
+            contentHashHex = hashHex,
+            displayName = candidate.displayName,
+            mimeType = candidate.mimeType,
+            plainSizeBytes = plainSize,
+            originalCreatedAtEpochMs = candidate.dateAddedEpochMs
+        )
+        val task = TransferTask(
+            taskId = UUID.randomUUID().toString(),
+            direction = TransferDirection.UPLOAD,
+            fileId = fileId,
+            localUri = localUri,
+            targetFolderId = effectiveFolderId,
+            status = TransferStatus.QUEUED,
+            bytesTransferred = 0L,
+            totalBytes = encryptedSize,
+            retryCount = 0,
+            s3MultipartUploadId = null,
+            partCheckpointsJson = json.encodeToString(checkpoint),
+            lastError = null,
+            createdAtEpochMs = now,
+            displayName = candidate.displayName,
+            mimeType = candidate.mimeType
+        )
+        localStore.upsertTransferTask(task)
+        CipherSiloResult.Success(task)
+    }
+
+    private suspend fun resolveCandidateOrFallback(localUri: String, now: Long): LocalMediaCandidate? {
+        mediaSource.resolveDocumentMetadata(localUri)?.let { return it }
+        if (!mediaSource.exists(localUri)) return null
+        val fallbackName = runCatching {
+            java.net.URLDecoder.decode(
+                localUri.substringAfterLast('/'),
+                java.nio.charset.StandardCharsets.UTF_8.name()
+            )
+        }.getOrDefault(localUri.substringAfterLast('/'))
+            .substringAfterLast(':')
+            .ifBlank { "Selected file" }
+        return LocalMediaCandidate(
+            localUri = localUri,
+            displayName = fallbackName,
+            mimeType = inferMimeTypeFromFileName(fallbackName),
+            sizeBytes = 0L,
+            dateAddedEpochMs = now,
+            dateModifiedEpochSec = now / 1000L,
+            relativePath = ""
+        )
+    }
+
+    private suspend fun rebuildCheckpointForLegacyTask(
+        masterKey: MasterKey,
+        task: TransferTask
+    ): CipherSiloResult<Pair<TransferTask, UploadCheckpointDto>> {
+        val now = clockEpochMs()
+        val candidate = resolveCandidateOrFallback(task.localUri, now)
+            ?: return CipherSiloResult.Failure(
+                CipherSiloError.SyncError.SourceUnavailable(
+                    "Source file is no longer accessible. Please re-select the file."
+                )
+            )
+        val (hashHex, measuredBytes) = try {
+            computeStreamingBlake3AndLength { mediaSource.openInputStream(task.localUri) }
+        } catch (_: Throwable) {
+            return CipherSiloResult.Failure(
+                CipherSiloError.SyncError.SourceUnavailable(
+                    "Source file is no longer accessible. Please re-select the file."
+                )
+            )
+        }
+        val plainSize = if (candidate.sizeBytes > 0L) candidate.sizeBytes else measuredBytes
+        val fileId = task.fileId ?: UUID.randomUUID().toString()
+        val blobId = crypto.generateBlobId()
+        val wrappedDek = crypto.generateFileDek().use { dek ->
+            when (val w = crypto.wrapFileDek(masterKey, fileId, blobId, dek)) {
+                is CipherSiloResult.Success -> w.value
+                is CipherSiloResult.Failure -> return w
+            }
+        }
+        val encryptedSize = CryptoConstants.computeEncryptedBlobSize(plainSize)
+        val checkpoint = UploadCheckpointDto(
+            blobId = blobId,
+            encryptedDekBase64 = wrappedDek,
+            encryptedSizeBytes = encryptedSize,
+            contentHashHex = hashHex,
+            displayName = candidate.displayName,
+            mimeType = candidate.mimeType,
+            plainSizeBytes = plainSize,
+            originalCreatedAtEpochMs = candidate.dateAddedEpochMs
+        )
+        val repairedTask = task.copy(
+            fileId = fileId,
+            totalBytes = encryptedSize,
+            partCheckpointsJson = json.encodeToString(checkpoint),
+            displayName = candidate.displayName,
+            mimeType = candidate.mimeType,
+            lastError = null
+        )
+        localStore.upsertTransferTask(repairedTask)
+        return CipherSiloResult.Success(repairedTask to checkpoint)
+    }
+
     private suspend fun processUploadTask(
         masterKey: MasterKey,
         task: TransferTask,
@@ -519,13 +677,53 @@ class BackupPipelineEngine(
         onAfterPartCheckpoint: (suspend (partNumber: Int) -> Unit)?,
         onProgress: (suspend (UploadProgressUpdate) -> Unit)?
     ): CipherSiloResult<Unit> {
+        var effectiveTask = task
+        var checkpoint: UploadCheckpointDto
         val rawCheckpoint = task.partCheckpointsJson
-            ?: return CipherSiloResult.Failure(CipherSiloError.StorageError.IoFailure("Missing upload checkpoint metadata"))
-        var checkpoint = json.decodeFromString<UploadCheckpointDto>(rawCheckpoint)
-        val fileId = task.fileId ?: UUID.randomUUID().toString()
+        if (rawCheckpoint.isNullOrBlank()) {
+            when (val rebuilt = rebuildCheckpointForLegacyTask(masterKey, task)) {
+                is CipherSiloResult.Success -> {
+                    effectiveTask = rebuilt.value.first
+                    checkpoint = rebuilt.value.second
+                }
+                is CipherSiloResult.Failure -> {
+                    localStore.upsertTransferTask(
+                        task.copy(
+                            status = TransferStatus.FAILED,
+                            lastError = rebuilt.error.message,
+                            retryCount = task.retryCount + 1
+                        )
+                    )
+                    return rebuilt
+                }
+            }
+        } else {
+            checkpoint = try {
+                json.decodeFromString<UploadCheckpointDto>(rawCheckpoint)
+            } catch (_: Throwable) {
+                when (val rebuilt = rebuildCheckpointForLegacyTask(masterKey, task)) {
+                    is CipherSiloResult.Success -> {
+                        effectiveTask = rebuilt.value.first
+                        checkpoint = rebuilt.value.second
+                    }
+                    is CipherSiloResult.Failure -> {
+                        localStore.upsertTransferTask(
+                            task.copy(
+                                status = TransferStatus.FAILED,
+                                lastError = rebuilt.error.message,
+                                retryCount = task.retryCount + 1
+                            )
+                        )
+                        return rebuilt
+                    }
+                }
+                checkpoint
+            }
+        }
+        val fileId = effectiveTask.fileId ?: UUID.randomUUID().toString()
         val blobKey = CryptoConstants.blobObjectKey(checkpoint.blobId)
 
-        var runningTask = task.copy(status = TransferStatus.RUNNING)
+        var runningTask = effectiveTask.copy(status = TransferStatus.RUNNING)
         localStore.upsertTransferTask(runningTask)
 
         val dek = when (val unwrapped = crypto.unwrapFileDek(masterKey, fileId, checkpoint.blobId, checkpoint.encryptedDekBase64)) {
@@ -713,19 +911,24 @@ class BackupPipelineEngine(
         }
     }
 
-    private fun computeStreamingBlake3Hex(openStream: () -> InputStream): String {
+    private fun computeStreamingBlake3Hex(openStream: () -> InputStream): String =
+        computeStreamingBlake3AndLength(openStream).first
+
+    private fun computeStreamingBlake3AndLength(openStream: () -> InputStream): Pair<String, Long> {
         val hasher = Blake3.initHash()
         val buf = ByteArray(256 * 1024)
+        var totalBytes = 0L
         openStream().use { input ->
             while (true) {
                 val read = input.read(buf)
                 if (read == -1) break
+                totalBytes += read.toLong()
                 if (read == buf.size) hasher.update(buf) else hasher.update(buf, 0, read)
             }
         }
         val digest = ByteArray(32)
         hasher.doFinalize(digest)
-        return digest.joinToString("") { "%02x".format(it) }
+        return digest.joinToString("") { "%02x".format(it) } to totalBytes
     }
 
     companion object {

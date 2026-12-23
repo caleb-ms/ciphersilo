@@ -89,6 +89,9 @@ class DefaultVaultRepository(
     override fun observeFiles(folderId: String): Flow<List<VaultFile>> =
         localStore.observeActiveFiles(folderId)
 
+    override fun observeAllFiles(): Flow<List<VaultFile>> =
+        localStore.observeAllActiveFiles()
+
     override fun observeBackupRules(): Flow<List<BackupRule>> =
         localStore.observeBackupRules()
 
@@ -517,24 +520,22 @@ class DefaultVaultRepository(
     override suspend fun enqueueManualUploads(
         localUris: List<String>,
         targetFolderId: String
-    ): CipherSiloResult<List<TransferTask>> {
-        val now = clockEpochMs()
-        val tasks = localUris.map { uri ->
-            TransferTask(
-                taskId = UUID.randomUUID().toString(),
-                direction = TransferDirection.UPLOAD,
-                fileId = null,
-                localUri = uri,
-                targetFolderId = targetFolderId,
-                status = TransferStatus.QUEUED,
-                bytesTransferred = 0L,
-                totalBytes = 0L,
-                retryCount = 0,
-                createdAtEpochMs = now,
-                displayName = uri.substringAfterLast('/').substringAfterLast(':').ifBlank { "Selected file" }
-            ).also { localStore.upsertTransferTask(it) }
+    ): CipherSiloResult<List<TransferTask>> = withContext(Dispatchers.IO) {
+        val mk = requireMasterKey()
+            ?: return@withContext CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+        val tasks = mutableListOf<TransferTask>()
+        var lastError: CipherSiloError? = null
+        for (uri in localUris) {
+            when (val prepared = backupPipeline.prepareManualUploadTask(mk, uri, targetFolderId)) {
+                is CipherSiloResult.Success -> prepared.value?.let { tasks.add(it) }
+                is CipherSiloResult.Failure -> lastError = prepared.error
+            }
         }
-        return CipherSiloResult.Success(tasks)
+        if (tasks.isEmpty() && lastError != null) {
+            CipherSiloResult.Failure(lastError)
+        } else {
+            CipherSiloResult.Success(tasks)
+        }
     }
 
     override suspend fun enqueueDownloads(fileIds: List<String>): CipherSiloResult<List<TransferTask>> =

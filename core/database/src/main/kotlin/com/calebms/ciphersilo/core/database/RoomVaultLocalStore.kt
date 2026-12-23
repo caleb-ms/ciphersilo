@@ -39,6 +39,9 @@ class RoomVaultLocalStore(
     override fun observeActiveFiles(folderId: String): Flow<List<VaultFile>> =
         db.fileDao().observeActiveInFolder(folderId).map { list -> list.map { it.toDomain() } }
 
+    override fun observeAllActiveFiles(): Flow<List<VaultFile>> =
+        db.fileDao().observeAllActive().map { list -> list.map { it.toDomain() } }
+
     override suspend fun getFileRecordById(fileId: String): StoredFileRecord? =
         db.fileDao().getById(fileId)?.let {
             StoredFileRecord(file = it.toDomain(), modifiedByDeviceId = it.modifiedByDeviceId)

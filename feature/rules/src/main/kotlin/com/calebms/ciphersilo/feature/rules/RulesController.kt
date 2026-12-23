@@ -25,7 +25,7 @@ class RulesController(
     private val clockEpochMs: () -> Long = System::currentTimeMillis
 ) {
     val rules: Flow<List<BackupRule>> = repository.observeBackupRules()
-    val folders: Flow<List<VaultFolder>> = repository.observeFolders(null)
+    val folders: Flow<List<VaultFolder>> = repository.observeAllFolders()
     val syncPreferences: Flow<SyncPreferences> = prefsGateway.observePreferences()
 
     private val _message = MutableStateFlow<String?>(null)
@@ -39,9 +39,17 @@ class RulesController(
         repository.upsertBackupRule(rule.copy(includeVideos = includeVideos))
     }
 
-    suspend fun remapTargetFolder(rule: BackupRule, targetFolderId: String) {
-        repository.upsertBackupRule(rule.copy(targetFolderId = targetFolderId))
+    suspend fun remapTargetFolder(rule: BackupRule, targetFolderId: String, targetFolderName: String? = null) {
+        when (val res = repository.upsertBackupRule(rule.copy(targetFolderId = targetFolderId))) {
+            is CipherSiloResult.Success -> if (!targetFolderName.isNullOrBlank()) {
+                _message.value = "${rule.sourceLabel} now backs up to $targetFolderName."
+            }
+            is CipherSiloResult.Failure -> _message.value = res.error.message
+        }
     }
+
+    suspend fun createFolder(parentId: String, name: String): CipherSiloResult<VaultFolder> =
+        repository.createFolder(parentId, name)
 
     suspend fun addCustomRule(
         sourceType: BackupSourceType,
