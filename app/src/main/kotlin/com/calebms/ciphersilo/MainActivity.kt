@@ -114,6 +114,7 @@ import com.calebms.ciphersilo.core.model.CipherSiloResult
 import com.calebms.ciphersilo.core.model.ThemeMode
 import com.calebms.ciphersilo.core.model.VaultFile
 import com.calebms.ciphersilo.core.sync.VaultBootstrapper
+import com.calebms.ciphersilo.core.sync.formatSafTreeDisplayName
 import com.calebms.ciphersilo.feature.dashboard.DashboardController
 import com.calebms.ciphersilo.feature.dashboard.DashboardScreen
 import com.calebms.ciphersilo.feature.onboarding.AndroidCredentialManagerBridge
@@ -170,6 +171,8 @@ class MainActivity : FragmentActivity() {
             val loadCloudThumbnailsOnMobileData by container.loadCloudThumbnailsOnMobileData.collectAsState()
             val lastBackgroundCheckAtEpochMs by container.lastBackgroundCheckAtEpochMs.collectAsState()
             val savedReconciliationFolderCount by container.savedReconciliationFolderCount.collectAsState()
+            val reconciliationBannerDismissed by container.reconciliationBannerDismissed.collectAsState()
+            val customDownloadTreeUri by container.customDownloadTreeUri.collectAsState()
             val systemDark = isSystemInDarkTheme()
             val useDarkTheme = when (themeMode) {
                 ThemeMode.SYSTEM -> systemDark
@@ -352,8 +355,31 @@ class MainActivity : FragmentActivity() {
                             hasMediaPermission = hasMediaPermission,
                             hasAllFilesAccess = hasAllFilesAccess,
                             savedReconciliationFolderCount = savedReconciliationFolderCount,
+                            isScanBannerDismissed = reconciliationBannerDismissed,
+                            onDismissScanBanner = { container.dismissReconciliationBanner() },
                             onSaveReconciliationFolder = { uriString ->
                                 container.addReconciliationSafTreeUri(uriString)
+                            },
+                            customDownloadTreeUri = customDownloadTreeUri,
+                            onSaveCustomDownloadFolder = { treeUri ->
+                                val perms = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                val took = runCatching {
+                                    contentResolver.takePersistableUriPermission(treeUri, perms)
+                                    true
+                                }.getOrDefault(false)
+                                if (took) {
+                                    val uriStr = treeUri.toString()
+                                    container.setCustomDownloadTreeUri(uriStr)
+                                    showSnackbar("Download location set to ${formatSafTreeDisplayName(uriStr)}")
+                                } else {
+                                    showSnackbar("Unable to save folder permission. Please select a subfolder instead.")
+                                }
+                            },
+                            onResetCustomDownloadFolder = { scope ->
+                                scope.launch {
+                                    container.resetCustomDownloadTreeUri()
+                                    showSnackbar("Download location reset to CipherSilo folders (Default).")
+                                }
                             },
                             onRequestMediaPermissionAndScan = {
                                 pendingScanAfterPermission = true
@@ -694,7 +720,12 @@ private fun UnlockedAppShell(
     hasMediaPermission: Boolean,
     hasAllFilesAccess: Boolean,
     savedReconciliationFolderCount: Int,
+    isScanBannerDismissed: Boolean,
+    onDismissScanBanner: () -> Unit,
     onSaveReconciliationFolder: (String) -> Unit,
+    customDownloadTreeUri: String?,
+    onSaveCustomDownloadFolder: (Uri) -> Unit,
+    onResetCustomDownloadFolder: (kotlinx.coroutines.CoroutineScope) -> Unit,
     onRequestMediaPermissionAndScan: () -> Unit,
     themeMode: ThemeMode,
     useDarkTheme: Boolean,
@@ -772,6 +803,26 @@ private fun UnlockedAppShell(
             scope.launch {
                 vaultController.scanDeviceForLocalBackups(fromPickedFolder = true)
             }
+        }
+    }
+
+    val settingsReconciliationFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            onTakePersistableReadPermission(treeUri)
+            onSaveReconciliationFolder(treeUri.toString())
+            scope.launch {
+                settingsController.scanDeviceForLocalMatches(fromPickedFolder = true)
+            }
+        }
+    }
+
+    val customDownloadFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            onSaveCustomDownloadFolder(treeUri)
         }
     }
 
@@ -861,6 +912,8 @@ private fun UnlockedAppShell(
                         onRequestMediaPermissionAndScan = onRequestMediaPermissionAndScan,
                         canPickFolderToMatch = !hasAllFilesAccess,
                         savedReconciliationFolderCount = savedReconciliationFolderCount,
+                        isScanBannerDismissed = isScanBannerDismissed,
+                        onDismissScanBanner = onDismissScanBanner,
                         onPickFolderToMatch = {
                             onBeforeExternalLaunch()
                             reconciliationFolderLauncher.launch(null)
@@ -904,6 +957,24 @@ private fun UnlockedAppShell(
                         localDeviceId = session.localDeviceId,
                         lastBackgroundCheckAtEpochMs = lastBackgroundCheckAtEpochMs,
                         onOpenAppBatterySettings = onOpenAppBatterySettings,
+                        customDownloadFolderLabel = customDownloadTreeUri?.let { formatSafTreeDisplayName(it) },
+                        onChooseCustomDownloadFolder = {
+                            onBeforeExternalLaunch()
+                            customDownloadFolderLauncher.launch(null)
+                        },
+                        onResetCustomDownloadFolder = { onResetCustomDownloadFolder(scope) },
+                        savedReconciliationFolderCount = savedReconciliationFolderCount,
+                        onScanDeviceForMatches = {
+                            if (!hasMediaPermission) {
+                                onRequestMediaPermissionAndScan()
+                            } else {
+                                scope.launch { settingsController.scanDeviceForLocalMatches() }
+                            }
+                        },
+                        onPickFolderToMatch = {
+                            onBeforeExternalLaunch()
+                            settingsReconciliationFolderLauncher.launch(null)
+                        },
                         onOpenUrl = onOpenUrl,
                         onRateOnPlay = onRateOnPlay,
                         onShowSnackbar = showSnackbar

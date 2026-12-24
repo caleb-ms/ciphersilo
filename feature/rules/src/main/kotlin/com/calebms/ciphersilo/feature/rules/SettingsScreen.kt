@@ -31,12 +31,14 @@ import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.RateReview
 import androidx.compose.material.icons.rounded.Refresh
@@ -119,6 +121,12 @@ fun SettingsScreen(
     localDeviceId: String = "",
     lastBackgroundCheckAtEpochMs: Long? = null,
     onOpenAppBatterySettings: () -> Unit = {},
+    customDownloadFolderLabel: String? = null,
+    onChooseCustomDownloadFolder: () -> Unit = {},
+    onResetCustomDownloadFolder: () -> Unit = {},
+    savedReconciliationFolderCount: Int = 0,
+    onScanDeviceForMatches: () -> Unit = {},
+    onPickFolderToMatch: () -> Unit = {},
     onOpenUrl: (String) -> Unit = {},
     onRateOnPlay: () -> Unit = {},
     onShowSnackbar: (String) -> Unit = {}
@@ -127,6 +135,7 @@ fun SettingsScreen(
     val prefs by controller.preferences.collectAsState(initial = SyncPreferences())
     val devices by controller.connectedDevices.collectAsState(initial = emptyList())
     val isRefreshingDevices by controller.isRefreshingDevices.collectAsState()
+    val isScanningDevice by controller.isScanningDevice.collectAsState()
     val status by controller.statusMessage.collectAsState()
     val report by controller.exportedReport.collectAsState()
     val backfillProgress by controller.backfillProgressText.collectAsState()
@@ -575,6 +584,67 @@ fun SettingsScreen(
             }
         }
 
+        // Downloads Card
+        SettingsSectionCard(title = "Downloads") {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.Folder,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Download Location", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = customDownloadFolderLabel ?: "CipherSilo folders (Default)",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = if (customDownloadFolderLabel == null) {
+                            "Photos → Pictures/CipherSilo, Videos → Movies/CipherSilo, Files → Downloads/CipherSilo"
+                        } else {
+                            "All downloaded files are saved to this folder."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (customDownloadFolderLabel == null) {
+                OutlinedButton(
+                    onClick = onChooseCustomDownloadFolder,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Choose folder")
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = onChooseCustomDownloadFolder,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Change")
+                    }
+                    TextButton(onClick = onResetCustomDownloadFolder) {
+                        Text("Reset to default")
+                    }
+                }
+            }
+            Text(
+                text = "Android requires selecting a subfolder (not the top-level Downloads folder). Photos/videos saved outside Pictures or Movies may not appear in Gallery.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
         // Security Card
         SettingsSectionCard(title = "Security") {
             Row(
@@ -830,6 +900,41 @@ fun SettingsScreen(
 
         // Diagnostics & Repair Card
         SettingsSectionCard(title = "Diagnostics & Repair") {
+            OutlinedButton(
+                onClick = onScanDeviceForMatches,
+                enabled = !isScanningDevice,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                if (isScanningDevice) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(if (isScanningDevice) "Scanning device…" else "Scan device for matches")
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                OutlinedButton(
+                    onClick = onPickFolderToMatch,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Pick folder to match files")
+                }
+                Text(
+                    text = if (savedReconciliationFolderCount > 0) {
+                        "Matched folders ($savedReconciliationFolderCount) — read-only, no uploads"
+                    } else {
+                        "Select a folder to match existing PDFs, docs, and audio locally (read-only)"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
             OutlinedButton(
                 onClick = { scope.launch { controller.rebuildLocalIndex() } },
                 modifier = Modifier.fillMaxWidth(),

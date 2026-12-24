@@ -56,6 +56,41 @@ class SettingsController(
     private val _isRefreshingDevices = MutableStateFlow(false)
     val isRefreshingDevices: StateFlow<Boolean> = _isRefreshingDevices.asStateFlow()
 
+    private val _isScanningDevice = MutableStateFlow(false)
+    val isScanningDevice: StateFlow<Boolean> = _isScanningDevice.asStateFlow()
+
+    suspend fun scanDeviceForLocalMatches(fromPickedFolder: Boolean = false) {
+        if (_isScanningDevice.value) return
+        _isScanningDevice.value = true
+        try {
+            when (val res = repository.reconcileLocalMedia()) {
+                is CipherSiloResult.Success -> {
+                    val s = res.value
+                    _statusMessage.value = if (fromPickedFolder) {
+                        if (s.matchedCount > 0) {
+                            val noun = if (s.matchedCount == 1) "file" else "files"
+                            "Matched ${s.matchedCount} $noun in selected folder"
+                        } else {
+                            "No new local matches found"
+                        }
+                    } else {
+                        when {
+                            s.matchedCount > 0 -> {
+                                val noun = if (s.matchedCount == 1) "file" else "files"
+                                "Matched ${s.matchedCount} $noun on this device."
+                            }
+                            s.remainingCloudOnlyCount == 0 -> "All files are already saved on this device."
+                            else -> "No matching files found on this device."
+                        }
+                    }
+                }
+                is CipherSiloResult.Failure -> _statusMessage.value = res.error.message
+            }
+        } finally {
+            _isScanningDevice.value = false
+        }
+    }
+
     suspend fun refreshConnectedDevices(silent: Boolean = false) {
         if (_isRefreshingDevices.value) return
         _isRefreshingDevices.value = true

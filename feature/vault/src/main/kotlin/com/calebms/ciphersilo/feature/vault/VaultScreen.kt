@@ -112,6 +112,17 @@ import com.calebms.ciphersilo.core.model.VaultFile
 import com.calebms.ciphersilo.core.model.VaultFolder
 import kotlinx.coroutines.launch
 
+/**
+ * Pure JVM-testable visibility rule for the Vault reconciliation prompt banner.
+ * Once dismissed, the banner stays hidden permanently until reset on fresh onboarding/restore.
+ * It also hides automatically when there are zero unmatched `CLOUD_ONLY` files.
+ */
+fun shouldShowReconciliationBanner(
+    isDismissed: Boolean,
+    cloudOnlyCount: Int,
+    isReconciling: Boolean
+): Boolean = isReconciling || (!isDismissed && cloudOnlyCount > 0)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VaultScreen(
@@ -123,6 +134,8 @@ fun VaultScreen(
     onRequestMediaPermissionAndScan: () -> Unit = {},
     canPickFolderToMatch: Boolean = false,
     savedReconciliationFolderCount: Int = 0,
+    isScanBannerDismissed: Boolean = false,
+    onDismissScanBanner: () -> Unit = {},
     onPickFolderToMatch: () -> Unit = {},
     onOpenPhotoViewer: (photos: List<VaultFile>, initialFileId: String) -> Unit = { _, _ -> },
     onOpenVideoPlayer: (file: VaultFile) -> Unit = {},
@@ -206,7 +219,6 @@ fun VaultScreen(
     var infoSheetFile by remember { mutableStateOf<VaultFile?>(null) }
     var deleteFilesConfirmTargets by remember { mutableStateOf<List<VaultFile>?>(null) }
     var meteredDownloadConfirmTargets by remember { mutableStateOf<Pair<List<VaultFile>, Boolean>?>(null) }
-    var scanBannerDismissed by remember { mutableStateOf(false) }
 
     val triggerDownloadWithMeteredCheck: (List<VaultFile>, Boolean) -> Unit = { targets, fromSelection ->
         val totalBytes = targets.sumOf { it.plainSizeBytes }
@@ -593,7 +605,12 @@ fun VaultScreen(
             }
         }
 
-        if (!scanBannerDismissed && (!hasMediaPermission || cloudOnlyCountInFolder > 0 || cloudOnlyCountGlobal > 0 || reconcileProgress != null)) {
+        if (shouldShowReconciliationBanner(
+                isDismissed = isScanBannerDismissed,
+                cloudOnlyCount = maxOf(cloudOnlyCountInFolder, cloudOnlyCountGlobal),
+                isReconciling = reconcileProgress != null
+            )
+        ) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -647,7 +664,7 @@ fun VaultScreen(
                         }
                         if (reconcileProgress == null) {
                             IconButton(
-                                onClick = { scanBannerDismissed = true },
+                                onClick = onDismissScanBanner,
                                 modifier = Modifier.size(28.dp)
                             ) {
                                 Icon(
