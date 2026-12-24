@@ -76,6 +76,7 @@ interface VaultLocalStore {
     fun observeDeviceProfiles(): Flow<List<DeviceProfile>>
     suspend fun getDeviceProfile(deviceId: String): DeviceProfile? = null
     suspend fun upsertDeviceProfile(profile: DeviceProfile)
+    suspend fun deleteDeviceProfile(deviceId: String) {}
 
     /** Executes [block] atomically when backed by Room. */
     suspend fun <T> runInTransaction(block: suspend () -> T): T

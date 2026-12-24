@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -133,7 +134,12 @@ fun SettingsScreen(
     var showRotateDialog by remember { mutableStateOf(false) }
     var showCreditsDialog by remember { mutableStateOf(false) }
     var selectedDevice by remember { mutableStateOf<DeviceProfile?>(null) }
+    var devicePendingRemoval by remember { mutableStateOf<DeviceProfile?>(null) }
+    var showAllDevices by remember { mutableStateOf(false) }
     var showCompromisedHelp by remember { mutableStateOf(false) }
+    val sortedDevices = remember(devices, localDeviceId) {
+        sortConnectedDevices(devices, localDeviceId)
+    }
     var backfillJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var newPass by remember { mutableStateOf("") }
     var confirmPass by remember { mutableStateOf("") }
@@ -194,6 +200,7 @@ fun SettingsScreen(
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 DeviceDetailRow("Platform & Version", "${device.platform} v${device.appVersion}")
+                DeviceDetailRow("Device ID", "ID: ${formatShortDeviceId(device.deviceId)}")
                 DeviceDetailRow(
                     "First connected",
                     if (device.firstConnectedAtEpochMs > 0L) {
@@ -204,6 +211,20 @@ fun SettingsScreen(
                 )
                 DeviceDetailRow("Last activity", formatDeviceTimestamp(device.lastSyncEpochMs))
                 Spacer(Modifier.height(4.dp))
+                val isCurrentDevice = localDeviceId.isNotBlank() && device.deviceId == localDeviceId
+                if (!isCurrentDevice) {
+                    OutlinedButton(
+                        onClick = { devicePendingRemoval = device },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        )
+                    ) {
+                        Text("Remove from list")
+                    }
+                }
                 OutlinedButton(
                     onClick = { selectedDevice = null },
                     modifier = Modifier.fillMaxWidth(),
@@ -213,6 +234,46 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    devicePendingRemoval?.let { target ->
+        val shortId = formatShortDeviceId(target.deviceId)
+        AlertDialog(
+            onDismissRequest = { devicePendingRemoval = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Remove device from list?") },
+            text = {
+                Text(
+                    "Remove ${target.friendlyName} (ID: $shortId) from Connected Devices? " +
+                        "This removes the entry from the list only. To block access to your bucket, " +
+                        "revoke its API key in your storage provider dashboard."
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    onClick = {
+                        devicePendingRemoval = null
+                        scope.launch {
+                            val removed = controller.removeConnectedDevice(target)
+                            if (removed && selectedDevice?.deviceId == target.deviceId) {
+                                selectedDevice = null
+                            }
+                        }
+                    }
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { devicePendingRemoval = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (showRotateDialog) {
@@ -638,14 +699,19 @@ fun SettingsScreen(
                         }
                     }
                 }
-                if (devices.isEmpty()) {
+                if (sortedDevices.isEmpty()) {
                     Text(
                         "No device profiles synced yet. Tap refresh to check your bucket.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
-                    devices.forEach { d ->
+                    val visibleDevices = if (!showAllDevices && sortedDevices.size > 3) {
+                        sortedDevices.take(3)
+                    } else {
+                        sortedDevices
+                    }
+                    visibleDevices.forEach { d ->
                         val isCurrentDevice = localDeviceId.isNotBlank() && d.deviceId == localDeviceId
                         Row(
                             modifier = Modifier
@@ -686,7 +752,7 @@ fun SettingsScreen(
                                     }
                                 }
                                 Text(
-                                    text = "${d.platform} • v${d.appVersion}",
+                                    text = "${d.platform} • v${d.appVersion} • ${formatCompactRelativeActivity(d.lastSyncEpochMs)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -697,6 +763,14 @@ fun SettingsScreen(
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp)
                             )
+                        }
+                    }
+                    if (sortedDevices.size > 3) {
+                        TextButton(
+                            onClick = { showAllDevices = !showAllDevices },
+                            modifier = Modifier.align(Alignment.Start)
+                        ) {
+                            Text(if (showAllDevices) "Show fewer" else "Show all (${sortedDevices.size})")
                         }
                     }
                 }

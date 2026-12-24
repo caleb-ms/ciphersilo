@@ -108,6 +108,8 @@ interface VaultRepository {
 
     suspend fun refreshConnectedDevices(): CipherSiloResult<Unit> = CipherSiloResult.Success(Unit)
 
+    suspend fun removeConnectedDevice(deviceId: String): CipherSiloResult<Unit> = CipherSiloResult.Success(Unit)
+
     suspend fun pauseSync(): CipherSiloResult<Unit> = CipherSiloResult.Success(Unit)
 
     suspend fun rebuildLocalIndexFromBucket(): CipherSiloResult<Unit>

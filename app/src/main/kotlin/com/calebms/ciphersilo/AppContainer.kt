@@ -344,7 +344,8 @@ class AppContainer(context: Context) {
         )
         val reconciliationEngine = LocalReconciliationEngine(
             localStore = localStore,
-            mediaSource = mediaScanner
+            mediaSource = mediaScanner,
+            reconciliationSafTreeUrisProvider = { getActiveReconciliationSafTreeUris() }
         )
         val downloadPipeline = DownloadPipelineEngine(
             storage = storage,
@@ -576,9 +577,43 @@ class AppContainer(context: Context) {
     private val _lastBackgroundCheckAtEpochMs = MutableStateFlow(readLastBackgroundCheckAt())
     val lastBackgroundCheckAtEpochMs: StateFlow<Long?> = _lastBackgroundCheckAtEpochMs.asStateFlow()
 
+    private val _savedReconciliationFolderCount = MutableStateFlow(0)
+    val savedReconciliationFolderCount: StateFlow<Int> = _savedReconciliationFolderCount.asStateFlow()
+
     init {
         BackupWorkerRegistry.onBackgroundCheckStarted = { epochMs ->
             _lastBackgroundCheckAtEpochMs.value = epochMs
+        }
+        getActiveReconciliationSafTreeUris()
+    }
+
+    fun getActiveReconciliationSafTreeUris(): List<String> {
+        val persisted = uiPrefs.getStringSet(KEY_RECONCILIATION_SAF_TREE_URIS, emptySet())
+            ?.toCollection(LinkedHashSet())
+            ?: linkedSetOf()
+        if (persisted.isEmpty()) {
+            _savedReconciliationFolderCount.value = 0
+            return emptyList()
+        }
+        val grantedReadUris = runCatching {
+            appContext.contentResolver.persistedUriPermissions
+                .filter { it.isReadPermission }
+                .map { it.uri.toString() }
+                .toSet()
+        }.getOrDefault(emptySet())
+        val active = persisted.filter { it in grantedReadUris }
+        if (active.size != persisted.size) {
+            uiPrefs.edit().putStringSet(KEY_RECONCILIATION_SAF_TREE_URIS, LinkedHashSet(active)).apply()
+        }
+        _savedReconciliationFolderCount.value = active.size
+        return active
+    }
+
+    fun addReconciliationSafTreeUri(treeUriString: String) {
+        val current = LinkedHashSet(getActiveReconciliationSafTreeUris())
+        if (current.add(treeUriString)) {
+            uiPrefs.edit().putStringSet(KEY_RECONCILIATION_SAF_TREE_URIS, current).apply()
+            _savedReconciliationFolderCount.value = current.size
         }
     }
 
@@ -616,5 +651,6 @@ class AppContainer(context: Context) {
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_BLOCK_VIEWER_SCREENSHOTS = "block_viewer_screenshots"
         private const val KEY_CLOUD_THUMBS_MOBILE_DATA = "cloud_thumbs_mobile_data"
+        private const val KEY_RECONCILIATION_SAF_TREE_URIS = "reconciliation_saf_tree_uris"
     }
 }

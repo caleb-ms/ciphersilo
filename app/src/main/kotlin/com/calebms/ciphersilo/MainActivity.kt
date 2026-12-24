@@ -138,6 +138,7 @@ class MainActivity : FragmentActivity() {
     private lateinit var container: AppContainer
     private val notificationsEnabledFlow = MutableStateFlow(false)
     private val hasMediaPermissionFlow = MutableStateFlow(false)
+    private val hasAllFilesAccessFlow = MutableStateFlow(false)
     private var lastBackgroundedElapsedMs: Long = 0L
     private var suppressNextAutoLock: Boolean = false
     private var isMediaViewerOpen: Boolean = false
@@ -154,6 +155,7 @@ class MainActivity : FragmentActivity() {
         container = (application as CipherSiloApplication).container
         refreshNotificationStatus()
         refreshMediaPermissionStatus()
+        refreshAllFilesAccessStatus()
 
         val aboutInfo = AppAboutInfo(
             versionName = BuildConfig.VERSION_NAME,
@@ -167,6 +169,7 @@ class MainActivity : FragmentActivity() {
             val blockViewerScreenshots by container.blockViewerScreenshots.collectAsState()
             val loadCloudThumbnailsOnMobileData by container.loadCloudThumbnailsOnMobileData.collectAsState()
             val lastBackgroundCheckAtEpochMs by container.lastBackgroundCheckAtEpochMs.collectAsState()
+            val savedReconciliationFolderCount by container.savedReconciliationFolderCount.collectAsState()
             val systemDark = isSystemInDarkTheme()
             val useDarkTheme = when (themeMode) {
                 ThemeMode.SYSTEM -> systemDark
@@ -187,6 +190,7 @@ class MainActivity : FragmentActivity() {
                 val session by container.sessionState.collectAsState()
                 val notificationsEnabled by notificationsEnabledFlow.collectAsState()
                 val hasMediaPermission by hasMediaPermissionFlow.collectAsState()
+                val hasAllFilesAccess by hasAllFilesAccessFlow.collectAsState()
                 val rootSnackbarHost = remember { SnackbarHostState() }
                 val uiScope = rememberCoroutineScope()
                 val showSnackbar: (String) -> Unit = { message ->
@@ -346,6 +350,11 @@ class MainActivity : FragmentActivity() {
                             showUndoSnackbar = showUndoSnackbar,
                             notificationsEnabled = notificationsEnabled,
                             hasMediaPermission = hasMediaPermission,
+                            hasAllFilesAccess = hasAllFilesAccess,
+                            savedReconciliationFolderCount = savedReconciliationFolderCount,
+                            onSaveReconciliationFolder = { uriString ->
+                                container.addReconciliationSafTreeUri(uriString)
+                            },
                             onRequestMediaPermissionAndScan = {
                                 pendingScanAfterPermission = true
                                 suppressNextAutoLock = true
@@ -415,7 +424,9 @@ class MainActivity : FragmentActivity() {
         suppressNextAutoLock = false
         refreshNotificationStatus()
         refreshMediaPermissionStatus()
+        refreshAllFilesAccessStatus()
         container.refreshLastBackgroundCheckAt()
+        container.getActiveReconciliationSafTreeUris()
     }
 
     override fun onStop() {
@@ -525,6 +536,12 @@ class MainActivity : FragmentActivity() {
         }
         hasMediaPermissionFlow.value = granted
         return granted
+    }
+
+    private fun refreshAllFilesAccessStatus() {
+        hasAllFilesAccessFlow.value = BuildConfig.ALLOW_ALL_FILES_ACCESS && (
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+            )
     }
 
     private fun handleConfigureNotifications(showSnackbar: (String) -> Unit) {
@@ -675,6 +692,9 @@ private fun UnlockedAppShell(
     showUndoSnackbar: (String, String, () -> Unit) -> Unit,
     notificationsEnabled: Boolean,
     hasMediaPermission: Boolean,
+    hasAllFilesAccess: Boolean,
+    savedReconciliationFolderCount: Int,
+    onSaveReconciliationFolder: (String) -> Unit,
     onRequestMediaPermissionAndScan: () -> Unit,
     themeMode: ThemeMode,
     useDarkTheme: Boolean,
@@ -739,6 +759,18 @@ private fun UnlockedAppShell(
                     targetFolderId = VaultBootstrapper.MAIN_ROOT_FOLDER_ID
                 )
                 dashboardController.syncNow()
+            }
+        }
+    }
+
+    val reconciliationFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            onTakePersistableReadPermission(treeUri)
+            onSaveReconciliationFolder(treeUri.toString())
+            scope.launch {
+                vaultController.scanDeviceForLocalBackups(fromPickedFolder = true)
             }
         }
     }
@@ -827,6 +859,12 @@ private fun UnlockedAppShell(
                         loadCloudThumbnailsOnMobileData = loadCloudThumbnailsOnMobileData,
                         hasMediaPermission = hasMediaPermission,
                         onRequestMediaPermissionAndScan = onRequestMediaPermissionAndScan,
+                        canPickFolderToMatch = !hasAllFilesAccess,
+                        savedReconciliationFolderCount = savedReconciliationFolderCount,
+                        onPickFolderToMatch = {
+                            onBeforeExternalLaunch()
+                            reconciliationFolderLauncher.launch(null)
+                        },
                         onOpenPhotoViewer = { photos, initialId ->
                             activePhotoViewer = photos to initialId
                         },

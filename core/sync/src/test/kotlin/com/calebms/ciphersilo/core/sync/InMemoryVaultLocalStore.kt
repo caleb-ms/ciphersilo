@@ -166,6 +166,10 @@ class InMemoryVaultLocalStore : VaultLocalStore {
         devices.value = devices.value + (profile.deviceId to profile)
     }
 
+    override suspend fun deleteDeviceProfile(deviceId: String) {
+        devices.value = devices.value - deviceId
+    }
+
     override suspend fun <T> runInTransaction(block: suspend () -> T): T = block()
 
     override suspend fun clearIndexForRebuild() {

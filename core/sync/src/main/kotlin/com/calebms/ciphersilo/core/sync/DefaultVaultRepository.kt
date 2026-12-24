@@ -683,6 +683,9 @@ class DefaultVaultRepository(
         }
     }
 
+    override suspend fun removeConnectedDevice(deviceId: String): CipherSiloResult<Unit> =
+        journalEngine.removeDeviceProfile(deviceId)
+
     override suspend fun pauseSync(): CipherSiloResult<Unit> {
         onPauseSyncRequested()
         backupPipeline.requestPause()

@@ -176,6 +176,9 @@ interface DeviceProfileDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(profile: DeviceProfileEntity)
 
+    @Query("DELETE FROM devices WHERE deviceId = :deviceId")
+    suspend fun deleteByDeviceId(deviceId: String)
+
     @Query("DELETE FROM devices")
     suspend fun clearAll()
 }

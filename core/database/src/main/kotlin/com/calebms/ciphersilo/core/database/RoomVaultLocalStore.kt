@@ -190,6 +190,10 @@ class RoomVaultLocalStore(
         db.deviceProfileDao().upsert(profile.toEntity())
     }
 
+    override suspend fun deleteDeviceProfile(deviceId: String) {
+        db.deviceProfileDao().deleteByDeviceId(deviceId)
+    }
+
     override suspend fun <T> runInTransaction(block: suspend () -> T): T =
         db.withTransaction { block() }
 

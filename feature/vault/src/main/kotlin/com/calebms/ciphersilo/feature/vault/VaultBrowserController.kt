@@ -382,7 +382,7 @@ class VaultBrowserController(
         }
     }
 
-    suspend fun scanDeviceForLocalBackups() {
+    suspend fun scanDeviceForLocalBackups(fromPickedFolder: Boolean = false) {
         _reconcileProgress.value = "Scanning device for backed-up files…"
         try {
             when (
@@ -396,13 +396,23 @@ class VaultBrowserController(
             ) {
                 is CipherSiloResult.Success -> {
                     val s = res.value
-                    val msg = when {
-                        s.matchedCount > 0 -> {
-                            val noun = if (s.matchedCount == 1) "file" else "files"
-                            "Matched ${s.matchedCount} $noun on this device."
+                    val msg = if (fromPickedFolder) {
+                        when {
+                            s.matchedCount > 0 -> {
+                                val noun = if (s.matchedCount == 1) "file" else "files"
+                                "Matched ${s.matchedCount} $noun in selected folder"
+                            }
+                            else -> "No new local matches found"
                         }
-                        s.remainingCloudOnlyCount == 0 -> "All files are already saved on this device."
-                        else -> "No matching files found on this device."
+                    } else {
+                        when {
+                            s.matchedCount > 0 -> {
+                                val noun = if (s.matchedCount == 1) "file" else "files"
+                                "Matched ${s.matchedCount} $noun on this device."
+                            }
+                            s.remainingCloudOnlyCount == 0 -> "All files are already saved on this device."
+                            else -> "No matching files found on this device."
+                        }
                     }
                     _state.update { it.copy(message = msg) }
                 }

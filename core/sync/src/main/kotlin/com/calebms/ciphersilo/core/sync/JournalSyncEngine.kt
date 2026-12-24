@@ -16,6 +16,7 @@ import com.calebms.ciphersilo.core.model.VaultFile
 import com.calebms.ciphersilo.core.model.VaultFolder
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -388,6 +389,7 @@ class JournalSyncEngine(
             is CipherSiloResult.Failure -> return@withContext list
         }
         val profiles = mutableListOf<DeviceProfile>()
+        val pulledIds = mutableSetOf<String>()
         for (key in keys) {
             val loaded = downloadAndDecrypt<DeviceProfileDto>(
                 masterKey = masterKey,
@@ -414,9 +416,41 @@ class JournalSyncEngine(
                 firstConnectedAtEpochMs = preservedFirstConnected
             )
             localStore.upsertDeviceProfile(domain)
+            pulledIds.add(domain.deviceId)
             profiles.add(domain)
         }
+        // Prune stale local non-current device rows removed from the bucket by another device.
+        val existingDevices = localStore.observeDeviceProfiles().first()
+        for (cached in existingDevices) {
+            if (cached.deviceId != localDeviceId && cached.deviceId !in pulledIds) {
+                localStore.deleteDeviceProfile(cached.deviceId)
+            }
+        }
         CipherSiloResult.Success(profiles)
+    }
+
+    suspend fun removeDeviceProfile(deviceId: String): CipherSiloResult<Unit> = withContext(ioDispatcher) {
+        if (deviceId == localDeviceId) {
+            return@withContext CipherSiloResult.Failure(
+                CipherSiloError.SyncError.SourceUnavailable("Cannot remove this device from the list.")
+            )
+        }
+        val key = CryptoConstants.deviceProfileObjectKey(deviceId)
+        val deleteResult = storage.deleteObject(key)
+        val succeeded = when (deleteResult) {
+            is CipherSiloResult.Success -> true
+            is CipherSiloResult.Failure -> {
+                val err = deleteResult.error
+                err is CipherSiloError.StorageError.ObjectNotFound ||
+                    (err is CipherSiloError.NetworkError.HttpFailure &&
+                        (err.statusCode == 404 || err.providerCode.equals("NoSuchKey", ignoreCase = true)))
+            }
+        }
+        if (!succeeded) {
+            return@withContext deleteResult
+        }
+        localStore.deleteDeviceProfile(deviceId)
+        CipherSiloResult.Success(Unit)
     }
 
     private suspend fun applyJournalOps(ops: List<JournalOpDto>) {

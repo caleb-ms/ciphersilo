@@ -73,6 +73,18 @@ class SettingsController(
         }
     }
 
+    suspend fun removeConnectedDevice(device: DeviceProfile): Boolean =
+        when (val res = repository.removeConnectedDevice(device.deviceId)) {
+            is CipherSiloResult.Success -> {
+                _statusMessage.value = "Removed ${device.friendlyName} from list"
+                true
+            }
+            is CipherSiloResult.Failure -> {
+                _statusMessage.value = res.error.message
+                false
+            }
+        }
+
     suspend fun changePassphrase(newPassphrase: String, confirmPassphrase: String) {
         if (newPassphrase.length < 8) {
             _statusMessage.value = "New passphrase must be at least 8 characters."
