@@ -25,7 +25,9 @@ import com.calebms.ciphersilo.core.model.UsageSummary
 import com.calebms.ciphersilo.core.storage.OkHttpS3StorageProvider
 import com.calebms.ciphersilo.core.sync.AndroidMediaStoreFileExporter
 import com.calebms.ciphersilo.core.sync.AndroidMediaStoreScanner
+import com.calebms.ciphersilo.core.sync.AndroidSyncConstraintChecker
 import com.calebms.ciphersilo.core.sync.AndroidThumbnailGenerator
+import com.calebms.ciphersilo.core.sync.AutoBackupWorker
 import com.calebms.ciphersilo.core.sync.BackupPipelineEngine
 import com.calebms.ciphersilo.core.sync.BackupWorkScheduler
 import com.calebms.ciphersilo.core.sync.BackupWorkerRegistry
@@ -64,6 +66,7 @@ sealed interface SessionState {
 
     data class Unlocked(
         val bucketConfig: BucketConfig,
+        val localDeviceId: String,
         val repository: DefaultVaultRepository,
         val previewSource: MediaPreviewSource,
         val cloudThumbnailSource: CloudThumbnailSource,
@@ -336,6 +339,7 @@ class AppContainer(context: Context) {
             localDeviceId = deviceId,
             deviceFriendlyName = deviceFriendlyName(),
             appVersion = BuildConfig.VERSION_NAME,
+            constraintChecker = AndroidSyncConstraintChecker(appContext),
             thumbnailGenerator = thumbnailGenerator
         )
         val reconciliationEngine = LocalReconciliationEngine(
@@ -373,7 +377,11 @@ class AppContainer(context: Context) {
             localCipher = thumbCacheCipher,
             storage = storage,
             crypto = crypto,
-            masterKeyProvider = { activeMasterKey }
+            masterKeyProvider = { activeMasterKey },
+            shouldFetchRemoteThumbnail = {
+                !AndroidSyncConstraintChecker.isActiveNetworkMetered(appContext) ||
+                    _loadCloudThumbnailsOnMobileData.value
+            }
         )
         val previewSource = PreviewMediaCacheManager(
             previewDir = previewDir,
@@ -398,6 +406,8 @@ class AppContainer(context: Context) {
             }
             // Read-only rule-independent reconciliation on unlock (never uploads or writes journals).
             repository.reconcileLocalMedia()
+            // Hydrate all connected device profiles from bucket on unlocked session launch.
+            runCatching { repository.refreshConnectedDevices() }
         }
         BackupWorkerRegistry.onWorkerStopped = {
             repository.reconcileStaleTransfers(markAsPaused = false)
@@ -508,6 +518,7 @@ class AppContainer(context: Context) {
 
         return SessionState.Unlocked(
             bucketConfig = config,
+            localDeviceId = deviceId,
             repository = repository,
             previewSource = previewSource,
             cloudThumbnailSource = cloudThumbnailSource,
@@ -548,7 +559,7 @@ class AppContainer(context: Context) {
     private suspend fun countActiveLocalFiles(): Int =
         localStore.getAllFileRecordsIncludingDeleted().count { !it.file.isDeleted }
 
-    private val uiPrefs = appContext.getSharedPreferences("ciphersilo_ui_prefs", Context.MODE_PRIVATE)
+    private val uiPrefs = appContext.getSharedPreferences(AutoBackupWorker.UI_PREFS_NAME, Context.MODE_PRIVATE)
     private val _themeMode = MutableStateFlow(loadThemeMode())
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
@@ -561,6 +572,22 @@ class AppContainer(context: Context) {
         uiPrefs.getBoolean(KEY_CLOUD_THUMBS_MOBILE_DATA, false)
     )
     val loadCloudThumbnailsOnMobileData: StateFlow<Boolean> = _loadCloudThumbnailsOnMobileData.asStateFlow()
+
+    private val _lastBackgroundCheckAtEpochMs = MutableStateFlow(readLastBackgroundCheckAt())
+    val lastBackgroundCheckAtEpochMs: StateFlow<Long?> = _lastBackgroundCheckAtEpochMs.asStateFlow()
+
+    init {
+        BackupWorkerRegistry.onBackgroundCheckStarted = { epochMs ->
+            _lastBackgroundCheckAtEpochMs.value = epochMs
+        }
+    }
+
+    fun refreshLastBackgroundCheckAt() {
+        _lastBackgroundCheckAtEpochMs.value = readLastBackgroundCheckAt()
+    }
+
+    private fun readLastBackgroundCheckAt(): Long? =
+        uiPrefs.getLong(AutoBackupWorker.KEY_LAST_BACKGROUND_CHECK_AT, 0L).takeIf { it > 0L }
 
     fun setThemeMode(mode: ThemeMode) {
         uiPrefs.edit().putString(KEY_THEME_MODE, mode.name).apply()

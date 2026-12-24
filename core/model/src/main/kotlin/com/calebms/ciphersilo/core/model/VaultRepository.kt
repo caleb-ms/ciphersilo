@@ -104,6 +104,10 @@ interface VaultRepository {
 
     suspend fun triggerSyncNow(): CipherSiloResult<Unit>
 
+    suspend fun triggerSyncNow(ignoreConstraints: Boolean): CipherSiloResult<Unit> = triggerSyncNow()
+
+    suspend fun refreshConnectedDevices(): CipherSiloResult<Unit> = CipherSiloResult.Success(Unit)
+
     suspend fun pauseSync(): CipherSiloResult<Unit> = CipherSiloResult.Success(Unit)
 
     suspend fun rebuildLocalIndexFromBucket(): CipherSiloResult<Unit>

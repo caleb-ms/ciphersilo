@@ -160,6 +160,8 @@ class InMemoryVaultLocalStore : VaultLocalStore {
     override fun observeDeviceProfiles(): Flow<List<DeviceProfile>> =
         devices.map { it.values.sortedByDescending { d -> d.lastSyncEpochMs } }
 
+    override suspend fun getDeviceProfile(deviceId: String): DeviceProfile? = devices.value[deviceId]
+
     override suspend fun upsertDeviceProfile(profile: DeviceProfile) {
         devices.value = devices.value + (profile.deviceId to profile)
     }

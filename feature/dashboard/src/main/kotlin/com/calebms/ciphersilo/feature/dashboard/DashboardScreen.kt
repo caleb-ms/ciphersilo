@@ -76,7 +76,8 @@ private const val DEFAULT_VISIBLE_TRANSFERS = 25
 fun DashboardScreen(
     controller: DashboardController,
     onRequestManualFilePicker: () -> Unit,
-    onShowSnackbar: (String) -> Unit = {}
+    onShowSnackbar: (String) -> Unit = {},
+    onShowActionSnackbar: (String, String, () -> Unit) -> Unit = { msg, _, _ -> onShowSnackbar(msg) }
 ) {
     val scope = rememberCoroutineScope()
     val syncState by controller.syncState.collectAsState(initial = SyncState())
@@ -85,12 +86,18 @@ fun DashboardScreen(
         initial = UsageSummary(timeframe, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L)
     )
     val queue by controller.transferQueue.collectAsState(initial = emptyList())
-    val banner by controller.statusBanner.collectAsState()
+    val bannerEvent by controller.bannerEvent.collectAsState()
     var showAllTransfers by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(banner) {
-        banner?.let { msg ->
-            onShowSnackbar(msg)
+    LaunchedEffect(bannerEvent) {
+        bannerEvent?.let { ev ->
+            if (ev.canSyncOnceAnyway) {
+                onShowActionSnackbar(ev.message, "Sync once anyway") {
+                    scope.launch { controller.syncNow(ignoreConstraints = true) }
+                }
+            } else {
+                onShowSnackbar(ev.message)
+            }
             controller.dismissBanner()
         }
     }

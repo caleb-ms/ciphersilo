@@ -53,6 +53,26 @@ class SettingsController(
     private val _backfillProgressText = MutableStateFlow<String?>(null)
     val backfillProgressText: StateFlow<String?> = _backfillProgressText.asStateFlow()
 
+    private val _isRefreshingDevices = MutableStateFlow(false)
+    val isRefreshingDevices: StateFlow<Boolean> = _isRefreshingDevices.asStateFlow()
+
+    suspend fun refreshConnectedDevices(silent: Boolean = false) {
+        if (_isRefreshingDevices.value) return
+        _isRefreshingDevices.value = true
+        try {
+            when (val res = repository.refreshConnectedDevices()) {
+                is CipherSiloResult.Success -> if (!silent) {
+                    _statusMessage.value = "Connected devices updated."
+                }
+                is CipherSiloResult.Failure -> if (!silent) {
+                    _statusMessage.value = res.error.message
+                }
+            }
+        } finally {
+            _isRefreshingDevices.value = false
+        }
+    }
+
     suspend fun changePassphrase(newPassphrase: String, confirmPassphrase: String) {
         if (newPassphrase.length < 8) {
             _statusMessage.value = "New passphrase must be at least 8 characters."

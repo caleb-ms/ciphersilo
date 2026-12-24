@@ -141,7 +141,9 @@ data class DeviceProfileEntity(
     val totalClassAOps: Long,
     val totalClassBOps: Long,
     val totalBytesUp: Long,
-    val totalBytesDown: Long
+    val totalBytesDown: Long,
+    @ColumnInfo(defaultValue = "'Android'") val platform: String = "Android",
+    @ColumnInfo(defaultValue = "0") val firstConnectedAt: Long = 0L
 )
 
 fun FolderEntity.toDomain(): VaultFolder = VaultFolder(
@@ -319,7 +321,9 @@ fun DeviceProfileEntity.toDomain(): DeviceProfile = DeviceProfile(
     totalClassAOps = totalClassAOps,
     totalClassBOps = totalClassBOps,
     totalBytesUp = totalBytesUp,
-    totalBytesDown = totalBytesDown
+    totalBytesDown = totalBytesDown,
+    platform = platform,
+    firstConnectedAtEpochMs = firstConnectedAt
 )
 
 fun DeviceProfile.toEntity(): DeviceProfileEntity = DeviceProfileEntity(
@@ -330,5 +334,7 @@ fun DeviceProfile.toEntity(): DeviceProfileEntity = DeviceProfileEntity(
     totalClassAOps = totalClassAOps,
     totalClassBOps = totalClassBOps,
     totalBytesUp = totalBytesUp,
-    totalBytesDown = totalBytesDown
+    totalBytesDown = totalBytesDown,
+    platform = platform,
+    firstConnectedAt = firstConnectedAtEpochMs
 )

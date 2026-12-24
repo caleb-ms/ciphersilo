@@ -74,6 +74,7 @@ interface VaultLocalStore {
     suspend fun upsertWatermark(watermark: DeviceSyncWatermark)
 
     fun observeDeviceProfiles(): Flow<List<DeviceProfile>>
+    suspend fun getDeviceProfile(deviceId: String): DeviceProfile? = null
     suspend fun upsertDeviceProfile(profile: DeviceProfile)
 
     /** Executes [block] atomically when backed by Room. */

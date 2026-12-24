@@ -28,6 +28,8 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Language
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.rounded.RateReview
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.ScreenshotMonitor
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Visibility
@@ -48,10 +51,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -79,10 +85,13 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.calebms.ciphersilo.core.model.DeviceProfile
 import com.calebms.ciphersilo.core.model.ProviderPreset
 import com.calebms.ciphersilo.core.model.SyncPreferences
 import com.calebms.ciphersilo.core.model.ThemeMode
 import kotlinx.coroutines.launch
+import java.text.DateFormat
+import java.util.Date
 
 data class AppAboutInfo(
     val versionName: String,
@@ -91,6 +100,7 @@ data class AppAboutInfo(
     val isPlayFlavor: Boolean
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     controller: SettingsController,
@@ -105,6 +115,9 @@ fun SettingsScreen(
     onSelectThemeMode: (ThemeMode) -> Unit = {},
     bucketPreset: ProviderPreset = ProviderPreset.CUSTOM_S3,
     aboutInfo: AppAboutInfo = AppAboutInfo("0.1.0", 1, "FOSS", false),
+    localDeviceId: String = "",
+    lastBackgroundCheckAtEpochMs: Long? = null,
+    onOpenAppBatterySettings: () -> Unit = {},
     onOpenUrl: (String) -> Unit = {},
     onRateOnPlay: () -> Unit = {},
     onShowSnackbar: (String) -> Unit = {}
@@ -112,22 +125,93 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val prefs by controller.preferences.collectAsState(initial = SyncPreferences())
     val devices by controller.connectedDevices.collectAsState(initial = emptyList())
+    val isRefreshingDevices by controller.isRefreshingDevices.collectAsState()
     val status by controller.statusMessage.collectAsState()
     val report by controller.exportedReport.collectAsState()
     val backfillProgress by controller.backfillProgressText.collectAsState()
 
     var showRotateDialog by remember { mutableStateOf(false) }
     var showCreditsDialog by remember { mutableStateOf(false) }
+    var selectedDevice by remember { mutableStateOf<DeviceProfile?>(null) }
+    var showCompromisedHelp by remember { mutableStateOf(false) }
     var backfillJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var newPass by remember { mutableStateOf("") }
     var confirmPass by remember { mutableStateOf("") }
     var showNewPass by remember { mutableStateOf(false) }
     var showConfirmPass by remember { mutableStateOf(false) }
 
+    LaunchedEffect(Unit) {
+        controller.refreshConnectedDevices(silent = true)
+    }
+
     LaunchedEffect(status) {
         status?.let { msg ->
             onShowSnackbar(msg)
             controller.dismissStatus()
+        }
+    }
+
+    selectedDevice?.let { device ->
+        ModalBottomSheet(
+            onDismissRequest = { selectedDevice = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.Devices,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Text(
+                        text = device.friendlyName,
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (localDeviceId.isNotBlank() && device.deviceId == localDeviceId) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = "This device",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                DeviceDetailRow("Platform & Version", "${device.platform} v${device.appVersion}")
+                DeviceDetailRow(
+                    "First connected",
+                    if (device.firstConnectedAtEpochMs > 0L) {
+                        formatDeviceTimestamp(device.firstConnectedAtEpochMs)
+                    } else {
+                        "Not recorded (v1.0.0)"
+                    }
+                )
+                DeviceDetailRow("Last activity", formatDeviceTimestamp(device.lastSyncEpochMs))
+                Spacer(Modifier.height(4.dp))
+                OutlinedButton(
+                    onClick = { selectedDevice = null },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Close")
+                }
+            }
         }
     }
 
@@ -371,6 +455,44 @@ fun SettingsScreen(
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Last background check: ${formatRelativeTime(lastBackgroundCheckAtEpochMs)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Next scheduled: ${formatNextScheduledEstimate(prefs.periodicIntervalMinutes, lastBackgroundCheckAtEpochMs)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onOpenAppBatterySettings)
+                    .padding(vertical = 6.dp, horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Rounded.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Delayed backups?", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Set battery usage to Unrestricted on OnePlus / Samsung / Xiaomi",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -477,29 +599,156 @@ fun SettingsScreen(
         }
 
         // Connected Devices Card
-        SettingsSectionCard(title = "Connected Devices (${devices.size})") {
-            if (devices.isEmpty()) {
-                Text(
-                    "This device only.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                devices.forEach { d ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Connected Devices (${devices.size})",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    IconButton(
+                        onClick = { scope.launch { controller.refreshConnectedDevices(silent = false) } },
+                        enabled = !isRefreshingDevices,
+                        modifier = Modifier.size(32.dp)
                     ) {
-                        Icon(
-                            Icons.Rounded.Devices,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            "${d.friendlyName} • v${d.appVersion}",
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                        if (isRefreshingDevices) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Refresh connected devices",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+                if (devices.isEmpty()) {
+                    Text(
+                        "No device profiles synced yet. Tap refresh to check your bucket.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    devices.forEach { d ->
+                        val isCurrentDevice = localDeviceId.isNotBlank() && d.deviceId == localDeviceId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { selectedDevice = d }
+                                .padding(vertical = 6.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Devices,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = d.friendlyName,
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    if (isCurrentDevice) {
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer
+                                        ) {
+                                            Text(
+                                                text = "This device",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = "${d.platform} • v${d.appVersion}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { showCompromisedHelp = !showCompromisedHelp }
+                        .padding(vertical = 4.dp, horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Security,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Think your bucket is compromised?",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = if (showCompromisedHelp) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                if (showCompromisedHelp) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "1. Revoke your API / application key in your storage provider dashboard (B2, R2, or S3), create a new bucket-scoped key, and reconnect CipherSilo. This is the only way to immediately stop external access to your bucket.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "2. Rotate your Vault Passphrase in Settings (use your 24-word Recovery Key if the passphrase itself was exposed).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
@@ -746,6 +995,67 @@ private fun AboutLinkRow(
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(18.dp)
         )
+    }
+}
+
+@Composable
+private fun DeviceDetailRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium
+        )
+    }
+}
+
+private fun formatDeviceTimestamp(epochMs: Long): String {
+    if (epochMs <= 0L) return "Unknown"
+    return DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(epochMs))
+}
+
+private fun formatRelativeTime(epochMs: Long?): String {
+    if (epochMs == null || epochMs <= 0L) return "Not yet"
+    val diffMs = (System.currentTimeMillis() - epochMs).coerceAtLeast(0L)
+    val minutes = diffMs / 60_000L
+    val hours = minutes / 60L
+    val days = hours / 24L
+    return when {
+        minutes < 1L -> "Just now"
+        minutes < 60L -> "$minutes min ago"
+        hours < 24L -> if (hours == 1L) "1 hr ago" else "$hours hrs ago"
+        days == 1L -> "1 day ago"
+        else -> "$days days ago"
+    }
+}
+
+private fun formatNextScheduledEstimate(intervalMinutes: Long?, lastCheckEpochMs: Long?): String {
+    if (intervalMinutes == null || intervalMinutes <= 0L) return "Manual only"
+    if (lastCheckEpochMs == null || lastCheckEpochMs <= 0L) {
+        return when (intervalMinutes) {
+            60L -> "~1 hr after scheduling"
+            360L -> "~6 hrs after scheduling"
+            1440L -> "~24 hrs after scheduling"
+            else -> "~$intervalMinutes min"
+        }
+    }
+    val nextEpochMs = lastCheckEpochMs + intervalMinutes * 60_000L
+    val remainingMs = nextEpochMs - System.currentTimeMillis()
+    if (remainingMs <= 0L) return "Due soon (waiting for Android schedule & constraints)"
+    val remMinutes = (remainingMs + 59_999L) / 60_000L
+    val remHours = remMinutes / 60L
+    return when {
+        remMinutes < 60L -> "~$remMinutes min"
+        remHours == 1L -> "~1 hr"
+        else -> "~$remHours hrs"
     }
 }
 

@@ -166,6 +166,7 @@ class MainActivity : FragmentActivity() {
             val themeMode by container.themeMode.collectAsState()
             val blockViewerScreenshots by container.blockViewerScreenshots.collectAsState()
             val loadCloudThumbnailsOnMobileData by container.loadCloudThumbnailsOnMobileData.collectAsState()
+            val lastBackgroundCheckAtEpochMs by container.lastBackgroundCheckAtEpochMs.collectAsState()
             val systemDark = isSystemInDarkTheme()
             val useDarkTheme = when (themeMode) {
                 ThemeMode.SYSTEM -> systemDark
@@ -357,6 +358,11 @@ class MainActivity : FragmentActivity() {
                             onToggleBlockViewerScreenshots = { container.setBlockViewerScreenshots(it) },
                             loadCloudThumbnailsOnMobileData = loadCloudThumbnailsOnMobileData,
                             onToggleCloudThumbnailsOnMobileData = { container.setLoadCloudThumbnailsOnMobileData(it) },
+                            lastBackgroundCheckAtEpochMs = lastBackgroundCheckAtEpochMs,
+                            onOpenAppBatterySettings = {
+                                suppressNextAutoLock = true
+                                openAppDetailsSettings(showSnackbar)
+                            },
                             onMediaViewerOpenChanged = { open -> isMediaViewerOpen = open },
                             aboutInfo = aboutInfo,
                             onOpenUrl = { url -> openExternalUrl(url, showSnackbar) },
@@ -409,6 +415,7 @@ class MainActivity : FragmentActivity() {
         suppressNextAutoLock = false
         refreshNotificationStatus()
         refreshMediaPermissionStatus()
+        container.refreshLastBackgroundCheckAt()
     }
 
     override fun onStop() {
@@ -554,6 +561,14 @@ class MainActivity : FragmentActivity() {
             }
     }
 
+    private fun openAppDetailsSettings(showSnackbar: (String) -> Unit) {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.parse("package:$packageName")
+        }
+        runCatching { startActivity(intent) }
+            .onFailure { showSnackbar("Unable to open app settings.") }
+    }
+
     private fun openExternalUrl(url: String, showSnackbar: (String) -> Unit) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
         runCatching { startActivity(intent) }
@@ -561,12 +576,12 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun openPlayStoreListing(showSnackbar: (String) -> Unit) {
-        val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageName"))
+        val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$PRODUCTION_APPLICATION_ID"))
         runCatching { startActivity(marketIntent) }
             .onFailure {
                 val webIntent = Intent(
                     Intent.ACTION_VIEW,
-                    Uri.parse("https://play.google.com/store/apps/details?id=$packageName")
+                    Uri.parse("https://play.google.com/store/apps/details?id=$PRODUCTION_APPLICATION_ID")
                 )
                 runCatching { startActivity(webIntent) }
                     .onFailure { showSnackbar("No app available to open link.") }
@@ -622,6 +637,7 @@ class MainActivity : FragmentActivity() {
 
     companion object {
         private const val BIOMETRIC_RESUME_GRACE_MS = 3_000L
+        private const val PRODUCTION_APPLICATION_ID = "com.calebms.ciphersilo"
     }
 }
 
@@ -667,6 +683,8 @@ private fun UnlockedAppShell(
     onToggleBlockViewerScreenshots: (Boolean) -> Unit,
     loadCloudThumbnailsOnMobileData: Boolean,
     onToggleCloudThumbnailsOnMobileData: (Boolean) -> Unit,
+    lastBackgroundCheckAtEpochMs: Long?,
+    onOpenAppBatterySettings: () -> Unit,
     onMediaViewerOpenChanged: (Boolean) -> Unit,
     aboutInfo: AppAboutInfo,
     onOpenUrl: (String) -> Unit,
@@ -799,7 +817,8 @@ private fun UnlockedAppShell(
                             onBeforeExternalLaunch()
                             manualFilesLauncher.launch(arrayOf("*/*"))
                         },
-                        onShowSnackbar = showSnackbar
+                        onShowSnackbar = showSnackbar,
+                        onShowActionSnackbar = showUndoSnackbar
                     )
                     1 -> VaultScreen(
                         controller = vaultController,
@@ -844,6 +863,9 @@ private fun UnlockedAppShell(
                         onSelectThemeMode = onSelectThemeMode,
                         bucketPreset = session.bucketConfig.preset,
                         aboutInfo = aboutInfo,
+                        localDeviceId = session.localDeviceId,
+                        lastBackgroundCheckAtEpochMs = lastBackgroundCheckAtEpochMs,
+                        onOpenAppBatterySettings = onOpenAppBatterySettings,
                         onOpenUrl = onOpenUrl,
                         onRateOnPlay = onRateOnPlay,
                         onShowSnackbar = showSnackbar

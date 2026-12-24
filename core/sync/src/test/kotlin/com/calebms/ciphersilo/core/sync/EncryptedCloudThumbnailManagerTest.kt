@@ -133,4 +133,51 @@ class EncryptedCloudThumbnailManagerTest {
             assertEquals(0L, manager.cacheSizeBytes())
         }
     }
+
+    @Test
+    fun skipsRemoteGetOnMeteredNetworkWhenToggleOffButServesAlreadyCachedThumbs() = runTest {
+        val cacheDir = File(tempFolder.root, "thumb_cache_metered")
+        val webpPlain = "RIFF\u0020\u0000\u0000\u0000WEBPVP8 cached-thumb".encodeToByteArray()
+
+        crypto.generateMasterKey().use { mk ->
+            val blobId = crypto.generateBlobId()
+            val fileId = "f-thumb-metered-1"
+            val wrappedDek = crypto.generateFileDek().use { fileDek ->
+                (crypto.wrapFileDek(mk, fileId, blobId, fileDek) as CipherSiloResult.Success).value
+            }
+            val encThumb = (crypto.unwrapFileDek(mk, fileId, blobId, wrappedDek) as CipherSiloResult.Success).value.use { fileDek ->
+                (crypto.encryptThumbnail(blobId, fileDek, webpPlain) as CipherSiloResult.Success).value
+            }
+            val storage = MapStorage(mapOf(CryptoConstants.thumbObjectKey(blobId) to encThumb))
+            var allowRemote = false
+            val manager = EncryptedCloudThumbnailManager(
+                cacheDir = cacheDir,
+                localCipher = FakeCipher(),
+                storage = storage,
+                crypto = crypto,
+                masterKeyProvider = { mk },
+                shouldFetchRemoteThumbnail = { allowRemote }
+            )
+            val file = VaultFile(
+                fileId, "main", blobId, wrappedDek, "m.jpg", "image/jpeg",
+                100L, 148L, 4_194_304, "1".repeat(64), 1L, 1L, false, null,
+                LocalPresenceState.CLOUD_ONLY, null, hasThumbnail = true,
+                thumbEncryptedSizeBytes = encThumb.size.toLong()
+            )
+
+            // Metered & toggle OFF -> uncached thumbnail returns null with ZERO S3 GET calls.
+            assertNull(manager.loadThumbnailBytes(file))
+            assertEquals(0, storage.getCalls)
+
+            // User enables mobile-data thumbnails (or moves to Wi-Fi) -> fetches & caches locally.
+            allowRemote = true
+            assertArrayEquals(webpPlain, manager.loadThumbnailBytes(file))
+            assertEquals(1, storage.getCalls)
+
+            // Back on metered with toggle OFF -> already-cached thumbnail still renders with ZERO S3 GETs.
+            allowRemote = false
+            assertArrayEquals(webpPlain, manager.loadThumbnailBytes(file))
+            assertEquals(1, storage.getCalls)
+        }
+    }
 }

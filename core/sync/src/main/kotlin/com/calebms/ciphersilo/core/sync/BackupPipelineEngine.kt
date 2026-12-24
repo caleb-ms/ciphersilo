@@ -166,13 +166,25 @@ class BackupPipelineEngine(
         return reconciled
     }
 
+    fun checkPreflightConstraints(
+        preferences: SyncPreferences,
+        ignoreConstraints: Boolean = false
+    ): CipherSiloError? = if (constraintChecker is OverrideableConstraintChecker) {
+        constraintChecker.check(preferences, ignoreConstraints)
+    } else if (ignoreConstraints) {
+        null
+    } else {
+        constraintChecker.check(preferences)
+    }
+
     suspend fun runBackupCycle(
         masterKey: MasterKey,
         preferences: SyncPreferences,
         onAfterPartCheckpoint: (suspend (partNumber: Int) -> Unit)? = null,
-        onProgress: (suspend (UploadProgressUpdate) -> Unit)? = null
+        onProgress: (suspend (UploadProgressUpdate) -> Unit)? = null,
+        ignoreConstraints: Boolean = false
     ): CipherSiloResult<BackupCycleReport> = withContext(Dispatchers.IO) {
-        constraintChecker.check(preferences)?.let { err ->
+        checkPreflightConstraints(preferences, ignoreConstraints)?.let { err ->
             _syncState.update { it.copy(statusMessage = err.message, lastError = err) }
             return@withContext CipherSiloResult.Failure(err)
         }
@@ -353,9 +365,11 @@ class BackupPipelineEngine(
                     deviceId = localDeviceId,
                     friendlyName = deviceFriendlyName,
                     appVersion = appVersion,
-                    lastSyncEpochMs = clockEpochMs()
+                    lastSyncEpochMs = clockEpochMs(),
+                    platform = "Android"
                 )
             )
+            runCatching { journalEngine.pullDeviceProfiles(masterKey) }
 
             _syncState.update {
                 it.copy(

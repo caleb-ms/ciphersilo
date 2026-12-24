@@ -70,5 +70,7 @@ data class DeviceProfile(
     val totalClassAOps: Long = 0L,
     val totalClassBOps: Long = 0L,
     val totalBytesUp: Long = 0L,
-    val totalBytesDown: Long = 0L
+    val totalBytesDown: Long = 0L,
+    val platform: String = "Android",
+    val firstConnectedAtEpochMs: Long = 0L
 )

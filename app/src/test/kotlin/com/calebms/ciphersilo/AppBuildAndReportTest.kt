@@ -61,6 +61,6 @@ class AppBuildAndReportTest {
             }
             else -> error("Unexpected DISTRIBUTION_FLAVOR: ${BuildConfig.DISTRIBUTION_FLAVOR}")
         }
-        assertEquals("1.0.0", BuildConfig.VERSION_NAME)
+        assertTrue(BuildConfig.VERSION_NAME.startsWith("1.0.1"))
     }
 }

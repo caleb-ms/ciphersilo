@@ -170,6 +170,9 @@ interface DeviceProfileDao {
     @Query("SELECT * FROM devices ORDER BY lastSyncEpochMs DESC")
     fun observeAll(): Flow<List<DeviceProfileEntity>>
 
+    @Query("SELECT * FROM devices WHERE deviceId = :deviceId LIMIT 1")
+    suspend fun getByDeviceId(deviceId: String): DeviceProfileEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(profile: DeviceProfileEntity)
 
