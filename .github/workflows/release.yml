@@ -63,7 +63,7 @@ jobs:
           FOSS_KEY_PASSWORD: ${{ secrets.FOSS_KEY_PASSWORD }}
         run: |
           if [ -n "$FOSS_KEYSTORE_BASE64" ]; then
-            printf '%s' "$FOSS_KEYSTORE_BASE64" | base64 -d > /tmp/ciphersilo-release.keystore
+            printf '%s' "$FOSS_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > /tmp/ciphersilo-release.keystore
             echo "RELEASE_KEYSTORE_PATH=/tmp/ciphersilo-release.keystore" >> "$GITHUB_ENV"
             echo "RELEASE_KEYSTORE_PASSWORD=$FOSS_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
             echo "RELEASE_KEY_ALIAS=$FOSS_KEY_ALIAS" >> "$GITHUB_ENV"
@@ -89,11 +89,25 @@ jobs:
 
       - name: Package artifacts and compute SHA-256 checksums
         run: |
-          mkdir -p dist
-          cp app/build/outputs/apk/foss/release/*.apk dist/
-          cp app/build/outputs/bundle/playRelease/*.aab dist/
-          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
-          ls -lh dist
+            mkdir -p dist
+            VERSION="${GITHUB_REF_NAME}"
+            if [[ "$VERSION" != v* ]]; then
+              VERSION="dev-${GITHUB_SHA::7}"
+            fi
+            
+            APK_SRC=$(ls app/build/outputs/apk/foss/release/*.apk | head -n 1)
+            AAB_SRC=$(ls app/build/outputs/bundle/playRelease/*.aab | head -n 1)
+            
+            if [ -n "${RELEASE_KEYSTORE_PATH:-}" ]; then
+              APK_NAME="ciphersilo-${VERSION}-foss-release.apk"
+            else
+              APK_NAME="ciphersilo-${VERSION}-foss-release-unsigned.apk"
+            fi
+            
+            cp "$APK_SRC" "dist/${APK_NAME}"
+            cp "$AAB_SRC" "dist/ciphersilo-${VERSION}-play-release.aab"
+            (cd dist && sha256sum "${APK_NAME}" > SHA256SUMS.txt)
+            ls -lh dist
 
       - name: Clean up decoded keystore
         if: always()
