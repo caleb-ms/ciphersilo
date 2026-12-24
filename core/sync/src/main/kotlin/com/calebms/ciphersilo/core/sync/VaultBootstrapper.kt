@@ -144,7 +144,9 @@ class VaultBootstrapper(
             deviceId = deviceId,
             friendlyName = deviceFriendlyName,
             appVersion = appVersion,
-            lastSyncEpochMs = now
+            lastSyncEpochMs = now,
+            platform = "Android",
+            firstConnectedAtEpochMs = now
         )
         when (val pub = syncEngine.publishDeviceProfile(init.masterKey, profile)) {
             is CipherSiloResult.Success -> Unit
@@ -256,11 +258,15 @@ class VaultBootstrapper(
             )
         }
 
+        // Pull all connected device profiles before publishing ours so prior firstConnectedAt is preserved.
+        runCatching { syncEngine.pullDeviceProfiles(masterKey) }
+
         val profile = DeviceProfile(
             deviceId = deviceId,
             friendlyName = deviceFriendlyName,
             appVersion = appVersion,
-            lastSyncEpochMs = clockEpochMs()
+            lastSyncEpochMs = clockEpochMs(),
+            platform = "Android"
         )
         when (val pub = syncEngine.publishDeviceProfile(masterKey, profile)) {
             is CipherSiloResult.Success -> Unit

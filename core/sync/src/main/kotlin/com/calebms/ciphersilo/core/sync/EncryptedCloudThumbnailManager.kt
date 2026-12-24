@@ -30,7 +30,8 @@ class EncryptedCloudThumbnailManager(
     private val crypto: CryptoEngine,
     private val masterKeyProvider: () -> MasterKey?,
     private val maxCacheBytes: Long = DEFAULT_MAX_CACHE_BYTES,
-    maxConcurrentFetches: Int = DEFAULT_MAX_CONCURRENT_FETCHES
+    maxConcurrentFetches: Int = DEFAULT_MAX_CONCURRENT_FETCHES,
+    private val shouldFetchRemoteThumbnail: () -> Boolean = { true }
 ) : CloudThumbnailSource {
 
     private val fetchSemaphore = Semaphore(maxConcurrentFetches)
@@ -54,7 +55,10 @@ class EncryptedCloudThumbnailManager(
             }
         }
 
-        // 2. Fetch lazily from S3 under bounded concurrency.
+        // 2. Respect metered-network preference before touching S3 (local cache above still works!).
+        if (!shouldFetchRemoteThumbnail()) return@withContext null
+
+        // 3. Fetch lazily from S3 under bounded concurrency.
         fetchSemaphore.withPermit {
             val mk = masterKeyProvider() ?: return@withPermit null
             val dek = when (

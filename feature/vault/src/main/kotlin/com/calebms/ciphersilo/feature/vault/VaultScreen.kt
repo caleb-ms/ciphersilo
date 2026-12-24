@@ -65,6 +65,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -111,6 +112,17 @@ import com.calebms.ciphersilo.core.model.VaultFile
 import com.calebms.ciphersilo.core.model.VaultFolder
 import kotlinx.coroutines.launch
 
+/**
+ * Pure JVM-testable visibility rule for the Vault reconciliation prompt banner.
+ * Once dismissed, the banner stays hidden permanently until reset on fresh onboarding/restore.
+ * It also hides automatically when there are zero unmatched `CLOUD_ONLY` files.
+ */
+fun shouldShowReconciliationBanner(
+    isDismissed: Boolean,
+    cloudOnlyCount: Int,
+    isReconciling: Boolean
+): Boolean = isReconciling || (!isDismissed && cloudOnlyCount > 0)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VaultScreen(
@@ -120,6 +132,11 @@ fun VaultScreen(
     loadCloudThumbnailsOnMobileData: Boolean = false,
     hasMediaPermission: Boolean = true,
     onRequestMediaPermissionAndScan: () -> Unit = {},
+    canPickFolderToMatch: Boolean = false,
+    savedReconciliationFolderCount: Int = 0,
+    isScanBannerDismissed: Boolean = false,
+    onDismissScanBanner: () -> Unit = {},
+    onPickFolderToMatch: () -> Unit = {},
     onOpenPhotoViewer: (photos: List<VaultFile>, initialFileId: String) -> Unit = { _, _ -> },
     onOpenVideoPlayer: (file: VaultFile) -> Unit = {},
     onOpenAudioPlayer: (file: VaultFile) -> Unit = {},
@@ -139,6 +156,9 @@ fun VaultScreen(
     val pendingUploads by controller.pendingUploadsInCurrentFolder.collectAsState(initial = emptyList())
     val cloudOnlyCountInFolder = remember(allFilesInFolder) {
         allFilesInFolder.count { it.localPresenceState == LocalPresenceState.CLOUD_ONLY }
+    }
+    val cloudOnlyCountGlobal = remember(allFilesGlobal) {
+        allFilesGlobal.count { it.localPresenceState == LocalPresenceState.CLOUD_ONLY }
     }
 
     val searchResults = remember(allFilesGlobal, allFolders, uiState.searchQuery, uiState.activeFilter, uiState.isShowingSearchResults) {
@@ -199,7 +219,6 @@ fun VaultScreen(
     var infoSheetFile by remember { mutableStateOf<VaultFile?>(null) }
     var deleteFilesConfirmTargets by remember { mutableStateOf<List<VaultFile>?>(null) }
     var meteredDownloadConfirmTargets by remember { mutableStateOf<Pair<List<VaultFile>, Boolean>?>(null) }
-    var scanBannerDismissed by remember { mutableStateOf(false) }
 
     val triggerDownloadWithMeteredCheck: (List<VaultFile>, Boolean) -> Unit = { targets, fromSelection ->
         val totalBytes = targets.sumOf { it.plainSizeBytes }
@@ -586,7 +605,12 @@ fun VaultScreen(
             }
         }
 
-        if (!scanBannerDismissed && (!hasMediaPermission || cloudOnlyCountInFolder > 0 || reconcileProgress != null)) {
+        if (shouldShowReconciliationBanner(
+                isDismissed = isScanBannerDismissed,
+                cloudOnlyCount = maxOf(cloudOnlyCountInFolder, cloudOnlyCountGlobal),
+                isReconciling = reconcileProgress != null
+            )
+        ) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -595,51 +619,93 @@ fun VaultScreen(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PhoneAndroid,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = reconcileProgress ?: if (!hasMediaPermission) {
-                            "Allow media access to match files already on this phone."
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (reconcileProgress != null) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
                         } else {
-                            "Already have these files on this phone?"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (reconcileProgress == null) {
-                        TextButton(
-                            onClick = {
-                                if (!hasMediaPermission) {
-                                    onRequestMediaPermissionAndScan()
+                            Icon(
+                                imageVector = Icons.Rounded.PhoneAndroid,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = reconcileProgress ?: if (!hasMediaPermission) {
+                                    "Allow media access to match files already on this phone."
                                 } else {
-                                    scope.launch { controller.scanDeviceForLocalBackups() }
+                                    "Already have these files on this phone?"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2
+                            )
+                            if (reconcileProgress == null && savedReconciliationFolderCount > 0) {
+                                Text(
+                                    text = "Matched folders ($savedReconciliationFolderCount)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        if (reconcileProgress == null) {
+                            IconButton(
+                                onClick = onDismissScanBanner,
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Dismiss",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (reconcileProgress == null) {
+                        val showFolderPicker = canPickFolderToMatch && cloudOnlyCountGlobal > 0
+                        if (showFolderPicker) {
+                            Text(
+                                text = "Select Documents or a Downloads subfolder to match existing PDFs, docs, and audio locally (read-only, no uploads).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(end = 6.dp)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    if (!hasMediaPermission) {
+                                        onRequestMediaPermissionAndScan()
+                                    } else {
+                                        scope.launch { controller.scanDeviceForLocalBackups() }
+                                    }
+                                }
+                            ) {
+                                Text("Scan Device")
+                            }
+                            if (showFolderPicker) {
+                                TextButton(onClick = onPickFolderToMatch) {
+                                    Text("Pick folder to match files")
                                 }
                             }
-                        ) {
-                            Text("Scan Device")
-                        }
-                        IconButton(
-                            onClick = { scanBannerDismissed = true },
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(
-                                Icons.Rounded.Close,
-                                contentDescription = "Dismiss",
-                                modifier = Modifier.size(16.dp)
-                            )
                         }
                     }
                 }

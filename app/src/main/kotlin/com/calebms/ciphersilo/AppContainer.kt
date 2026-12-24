@@ -25,11 +25,15 @@ import com.calebms.ciphersilo.core.model.UsageSummary
 import com.calebms.ciphersilo.core.storage.OkHttpS3StorageProvider
 import com.calebms.ciphersilo.core.sync.AndroidMediaStoreFileExporter
 import com.calebms.ciphersilo.core.sync.AndroidMediaStoreScanner
+import com.calebms.ciphersilo.core.sync.AndroidSafDownloadFolderBridge
+import com.calebms.ciphersilo.core.sync.AndroidSyncConstraintChecker
 import com.calebms.ciphersilo.core.sync.AndroidThumbnailGenerator
+import com.calebms.ciphersilo.core.sync.AutoBackupWorker
 import com.calebms.ciphersilo.core.sync.BackupPipelineEngine
 import com.calebms.ciphersilo.core.sync.BackupWorkScheduler
 import com.calebms.ciphersilo.core.sync.BackupWorkerRegistry
 import com.calebms.ciphersilo.core.sync.CipherSiloNotificationHelper
+import com.calebms.ciphersilo.core.sync.CustomFolderFileExporter
 import com.calebms.ciphersilo.core.sync.DefaultVaultRepository
 import com.calebms.ciphersilo.core.sync.DownloadPipelineEngine
 import com.calebms.ciphersilo.core.sync.DownloadWorkerRegistry
@@ -64,6 +68,7 @@ sealed interface SessionState {
 
     data class Unlocked(
         val bucketConfig: BucketConfig,
+        val localDeviceId: String,
         val repository: DefaultVaultRepository,
         val previewSource: MediaPreviewSource,
         val cloudThumbnailSource: CloudThumbnailSource,
@@ -93,7 +98,14 @@ class AppContainer(context: Context) {
     )
     private val crypto = CipherSiloCryptoEngine.android()
     private val mediaScanner = AndroidMediaStoreScanner(appContext)
-    private val fileExporter = AndroidMediaStoreFileExporter(appContext)
+    private val defaultFileExporter = AndroidMediaStoreFileExporter(appContext)
+    private val safDownloadBridge = AndroidSafDownloadFolderBridge(appContext)
+    private val fileExporter = CustomFolderFileExporter(
+        defaultExporter = defaultFileExporter,
+        customDownloadTreeUriProvider = { _customDownloadTreeUri.value },
+        safBridge = safDownloadBridge,
+        onCustomFolderFallback = { staleUri -> handleCustomDownloadFolderFallback(staleUri) }
+    )
     private val thumbnailGenerator = AndroidThumbnailGenerator(appContext)
     private val workScheduler = BackupWorkScheduler(WorkManager.getInstance(appContext))
     val previewDir: File = File(appContext.cacheDir, PreviewMediaCacheManager.PREVIEW_DIR_NAME)
@@ -206,6 +218,7 @@ class AppContainer(context: Context) {
         }
         val prefs = secretStore.loadSyncPreferences()
         prefsFlow.value = prefs
+        resetReconciliationBannerDismissed()
         activateUnlockedSession(config, mk)
         workScheduler.applySchedule(prefs)
         if (triggerInitialSync) {
@@ -336,11 +349,13 @@ class AppContainer(context: Context) {
             localDeviceId = deviceId,
             deviceFriendlyName = deviceFriendlyName(),
             appVersion = BuildConfig.VERSION_NAME,
+            constraintChecker = AndroidSyncConstraintChecker(appContext),
             thumbnailGenerator = thumbnailGenerator
         )
         val reconciliationEngine = LocalReconciliationEngine(
             localStore = localStore,
-            mediaSource = mediaScanner
+            mediaSource = mediaScanner,
+            reconciliationSafTreeUrisProvider = { getAllReadableReconciliationSafTreeUris() }
         )
         val downloadPipeline = DownloadPipelineEngine(
             storage = storage,
@@ -373,7 +388,11 @@ class AppContainer(context: Context) {
             localCipher = thumbCacheCipher,
             storage = storage,
             crypto = crypto,
-            masterKeyProvider = { activeMasterKey }
+            masterKeyProvider = { activeMasterKey },
+            shouldFetchRemoteThumbnail = {
+                !AndroidSyncConstraintChecker.isActiveNetworkMetered(appContext) ||
+                    _loadCloudThumbnailsOnMobileData.value
+            }
         )
         val previewSource = PreviewMediaCacheManager(
             previewDir = previewDir,
@@ -398,6 +417,8 @@ class AppContainer(context: Context) {
             }
             // Read-only rule-independent reconciliation on unlock (never uploads or writes journals).
             repository.reconcileLocalMedia()
+            // Hydrate all connected device profiles from bucket on unlocked session launch.
+            runCatching { repository.refreshConnectedDevices() }
         }
         BackupWorkerRegistry.onWorkerStopped = {
             repository.reconcileStaleTransfers(markAsPaused = false)
@@ -508,6 +529,7 @@ class AppContainer(context: Context) {
 
         return SessionState.Unlocked(
             bucketConfig = config,
+            localDeviceId = deviceId,
             repository = repository,
             previewSource = previewSource,
             cloudThumbnailSource = cloudThumbnailSource,
@@ -548,7 +570,7 @@ class AppContainer(context: Context) {
     private suspend fun countActiveLocalFiles(): Int =
         localStore.getAllFileRecordsIncludingDeleted().count { !it.file.isDeleted }
 
-    private val uiPrefs = appContext.getSharedPreferences("ciphersilo_ui_prefs", Context.MODE_PRIVATE)
+    private val uiPrefs = appContext.getSharedPreferences(AutoBackupWorker.UI_PREFS_NAME, Context.MODE_PRIVATE)
     private val _themeMode = MutableStateFlow(loadThemeMode())
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
@@ -561,6 +583,127 @@ class AppContainer(context: Context) {
         uiPrefs.getBoolean(KEY_CLOUD_THUMBS_MOBILE_DATA, false)
     )
     val loadCloudThumbnailsOnMobileData: StateFlow<Boolean> = _loadCloudThumbnailsOnMobileData.asStateFlow()
+
+    private val _lastBackgroundCheckAtEpochMs = MutableStateFlow(readLastBackgroundCheckAt())
+    val lastBackgroundCheckAtEpochMs: StateFlow<Long?> = _lastBackgroundCheckAtEpochMs.asStateFlow()
+
+    private val _savedReconciliationFolderCount = MutableStateFlow(0)
+    val savedReconciliationFolderCount: StateFlow<Int> = _savedReconciliationFolderCount.asStateFlow()
+
+    private val _reconciliationBannerDismissed = MutableStateFlow(
+        uiPrefs.getBoolean(KEY_RECONCILIATION_BANNER_DISMISSED, false)
+    )
+    val reconciliationBannerDismissed: StateFlow<Boolean> = _reconciliationBannerDismissed.asStateFlow()
+
+    private val _customDownloadTreeUri = MutableStateFlow(
+        uiPrefs.getString(KEY_CUSTOM_DOWNLOAD_TREE_URI, null)?.takeIf { it.isNotBlank() }
+    )
+    val customDownloadTreeUri: StateFlow<String?> = _customDownloadTreeUri.asStateFlow()
+
+    init {
+        BackupWorkerRegistry.onBackgroundCheckStarted = { epochMs ->
+            _lastBackgroundCheckAtEpochMs.value = epochMs
+        }
+        getActiveReconciliationSafTreeUris()
+    }
+
+    fun dismissReconciliationBanner() {
+        uiPrefs.edit().putBoolean(KEY_RECONCILIATION_BANNER_DISMISSED, true).apply()
+        _reconciliationBannerDismissed.value = true
+    }
+
+    fun resetReconciliationBannerDismissed() {
+        uiPrefs.edit().putBoolean(KEY_RECONCILIATION_BANNER_DISMISSED, false).apply()
+        _reconciliationBannerDismissed.value = false
+    }
+
+    fun setCustomDownloadTreeUri(treeUriString: String) {
+        uiPrefs.edit().putString(KEY_CUSTOM_DOWNLOAD_TREE_URI, treeUriString).apply()
+        _customDownloadTreeUri.value = treeUriString
+    }
+
+    suspend fun resetCustomDownloadTreeUri() {
+        val previous = _customDownloadTreeUri.value
+        uiPrefs.edit().remove(KEY_CUSTOM_DOWNLOAD_TREE_URI).apply()
+        _customDownloadTreeUri.value = null
+        if (previous.isNullOrBlank()) return
+        val usedByReconciliation = previous in getActiveReconciliationSafTreeUris()
+        val usedByBackupRules = runCatching {
+            localStore.getBackupRules().any { it.sourceIdentifier == previous }
+        }.getOrDefault(true)
+        if (!usedByReconciliation && !usedByBackupRules) {
+            runCatching {
+                appContext.contentResolver.releasePersistableUriPermission(
+                    android.net.Uri.parse(previous),
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+        }
+    }
+
+    private fun handleCustomDownloadFolderFallback(staleUri: String) {
+        if (_customDownloadTreeUri.value == staleUri) {
+            uiPrefs.edit().remove(KEY_CUSTOM_DOWNLOAD_TREE_URI).apply()
+            _customDownloadTreeUri.value = null
+        }
+        _downloadEvents.tryEmit(
+            "Custom download folder unavailable — saved to default CipherSilo folder"
+        )
+    }
+
+    fun getAllReadableReconciliationSafTreeUris(): List<String> {
+        val uris = LinkedHashSet(getActiveReconciliationSafTreeUris())
+        val customUri = _customDownloadTreeUri.value
+        if (!customUri.isNullOrBlank()) {
+            val hasRead = runCatching {
+                appContext.contentResolver.persistedUriPermissions.any {
+                    it.uri.toString() == customUri && it.isReadPermission
+                }
+            }.getOrDefault(false)
+            if (hasRead) {
+                uris.add(customUri)
+            }
+        }
+        return uris.toList()
+    }
+
+    fun getActiveReconciliationSafTreeUris(): List<String> {
+        val persisted = uiPrefs.getStringSet(KEY_RECONCILIATION_SAF_TREE_URIS, emptySet())
+            ?.toCollection(LinkedHashSet())
+            ?: linkedSetOf()
+        if (persisted.isEmpty()) {
+            _savedReconciliationFolderCount.value = 0
+            return emptyList()
+        }
+        val grantedReadUris = runCatching {
+            appContext.contentResolver.persistedUriPermissions
+                .filter { it.isReadPermission }
+                .map { it.uri.toString() }
+                .toSet()
+        }.getOrDefault(emptySet())
+        val active = persisted.filter { it in grantedReadUris }
+        if (active.size != persisted.size) {
+            uiPrefs.edit().putStringSet(KEY_RECONCILIATION_SAF_TREE_URIS, LinkedHashSet(active)).apply()
+        }
+        _savedReconciliationFolderCount.value = active.size
+        return active
+    }
+
+    fun addReconciliationSafTreeUri(treeUriString: String) {
+        val current = LinkedHashSet(getActiveReconciliationSafTreeUris())
+        if (current.add(treeUriString)) {
+            uiPrefs.edit().putStringSet(KEY_RECONCILIATION_SAF_TREE_URIS, current).apply()
+            _savedReconciliationFolderCount.value = current.size
+        }
+    }
+
+    fun refreshLastBackgroundCheckAt() {
+        _lastBackgroundCheckAtEpochMs.value = readLastBackgroundCheckAt()
+    }
+
+    private fun readLastBackgroundCheckAt(): Long? =
+        uiPrefs.getLong(AutoBackupWorker.KEY_LAST_BACKGROUND_CHECK_AT, 0L).takeIf { it > 0L }
 
     fun setThemeMode(mode: ThemeMode) {
         uiPrefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
@@ -589,5 +732,8 @@ class AppContainer(context: Context) {
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_BLOCK_VIEWER_SCREENSHOTS = "block_viewer_screenshots"
         private const val KEY_CLOUD_THUMBS_MOBILE_DATA = "cloud_thumbs_mobile_data"
+        private const val KEY_RECONCILIATION_SAF_TREE_URIS = "reconciliation_saf_tree_uris"
+        private const val KEY_RECONCILIATION_BANNER_DISMISSED = "reconciliation_banner_dismissed"
+        private const val KEY_CUSTOM_DOWNLOAD_TREE_URI = "custom_download_tree_uri"
     }
 }

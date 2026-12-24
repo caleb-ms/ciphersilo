@@ -132,4 +132,109 @@ class LocalReconciliationEngineTest {
         assertEquals("content://local/9", matched)
         assertEquals(LocalPresenceState.LOCAL_AND_BACKED_UP, store.getFileRecordById("9")!!.file.localPresenceState)
     }
+
+    @Test
+    fun reconcilesNonMediaFilesFromPersistedSafTreesByExactSizeAndBlake3WithZeroUploadsOrJournalOps() = runTest {
+        val store = InMemoryVaultLocalStore()
+        val files = mapOf(
+            "doc-pdf" to ("report.pdf" to "pdf-content-bytes-2026".encodeToByteArray()),
+            "doc-docx" to ("notes.docx" to "docx-content-bytes-abc".encodeToByteArray()),
+            "doc-pptx" to ("deck.pptx" to "pptx-content-bytes-xyz123".encodeToByteArray()),
+            "doc-mp3" to ("song.mp3" to "mp3-audio-payload-99999".encodeToByteArray()),
+            "doc-md" to ("readme.md" to "# Hello CipherSilo\n".encodeToByteArray()),
+            "doc-mismatch" to ("same-size.pdf" to "1234567890123456789012".encodeToByteArray())
+        )
+        val realDocs = files.filterKeys { it != "doc-mismatch" }
+        realDocs.forEach { (id, pair) ->
+            store.upsertFileRecord(StoredFileRecord(vaultFile(id, pair.second, LocalPresenceState.CLOUD_ONLY), "d"))
+        }
+        val wrongHashBytes = "wrong-hash-same-len-!!".encodeToByteArray()
+        assertEquals(files.getValue("doc-mismatch").second.size, wrongHashBytes.size)
+        store.upsertFileRecord(StoredFileRecord(vaultFile("doc-mismatch", wrongHashBytes, LocalPresenceState.CLOUD_ONLY), "d"))
+
+        val safTreeOk = "content://com.android.externalstorage.documents/tree/primary%3ADocuments"
+        val safTreeRevoked = "content://com.android.externalstorage.documents/tree/primary%3ARevoked"
+        val localContents = files.mapKeys { (id, _) -> "content://saf/$id" }
+
+        val mediaSource = object : LocalMediaSource {
+            override suspend fun scanRule(rule: BackupRule): List<LocalMediaCandidate> = emptyList()
+            override suspend fun scanSafTreeMatchingSizes(
+                treeUriString: String,
+                targetSizesBytes: Set<Long>
+            ): List<LocalMediaCandidate> {
+                if (treeUriString == safTreeRevoked) error("SecurityException: revoked tree URI")
+                if (treeUriString != safTreeOk) return emptyList()
+                return files.entries
+                    .filter { it.value.second.size.toLong() in targetSizesBytes }
+                    .map { (id, pair) ->
+                        LocalMediaCandidate(
+                            localUri = "content://saf/$id",
+                            displayName = pair.first,
+                            mimeType = "application/octet-stream",
+                            sizeBytes = pair.second.size.toLong(),
+                            dateAddedEpochMs = 10L,
+                            dateModifiedEpochSec = 10L,
+                            relativePath = treeUriString
+                        )
+                    }
+            }
+            override suspend fun exists(localUri: String): Boolean = localUri in localContents
+            override fun openInputStream(localUri: String): InputStream =
+                ByteArrayInputStream(localContents.getValue(localUri).second)
+        }
+
+        val engine = LocalReconciliationEngine(
+            localStore = store,
+            mediaSource = mediaSource,
+            reconciliationSafTreeUrisProvider = { listOf(safTreeOk, safTreeRevoked) }
+        )
+
+        val summary = engine.reconcile()
+        assertEquals(5, summary.matchedCount)
+        assertEquals(1, summary.remainingCloudOnlyCount)
+
+        realDocs.keys.forEach { id ->
+            val rec = store.getFileRecordById(id)!!.file
+            assertEquals(LocalPresenceState.LOCAL_AND_BACKED_UP, rec.localPresenceState)
+            assertEquals("content://saf/$id", rec.localUri)
+        }
+        // Same-size different-hash file MUST remain CLOUD_ONLY.
+        val mismatch = store.getFileRecordById("doc-mismatch")!!.file
+        assertEquals(LocalPresenceState.CLOUD_ONLY, mismatch.localPresenceState)
+        assertNull(mismatch.localUri)
+
+        // Zero side effects: no uploads, no rules created, no journal ops.
+        assertEquals(0, store.getBackupRules().size)
+        assertEquals(0, store.getPendingJournalOps().size)
+        assertEquals(0, store.getPendingTransfers().size)
+    }
+
+    @Test
+    fun traverseSafDocumentTreeHandlesCyclicDirectoriesAndPerDirectoryFailuresSafely() {
+        val tree = mapOf(
+            "root" to listOf(
+                SafDocumentEntry("dirA", "A", "vnd.android.document/directory", 0L, 1L, isDirectory = true),
+                SafDocumentEntry("dirFail", "Locked", "vnd.android.document/directory", 0L, 1L, isDirectory = true),
+                SafDocumentEntry("f1", "a.pdf", "application/pdf", 123L, 1L, isDirectory = false)
+            ),
+            "dirA" to listOf(
+                SafDocumentEntry("dirB", "B", "vnd.android.document/directory", 0L, 1L, isDirectory = true),
+                SafDocumentEntry("f2", "b.md", "text/markdown", 45L, 1L, isDirectory = false)
+            ),
+            "dirB" to listOf(
+                // Cycle back to root & dirA!
+                SafDocumentEntry("root", "root-cycle", "vnd.android.document/directory", 0L, 1L, isDirectory = true),
+                SafDocumentEntry("dirA", "a-cycle", "vnd.android.document/directory", 0L, 1L, isDirectory = true),
+                SafDocumentEntry("f3", "c.mp3", "audio/mpeg", 999L, 1L, isDirectory = false),
+                SafDocumentEntry("f2", "b-dup.md", "text/markdown", 45L, 1L, isDirectory = false)
+            )
+        )
+
+        val visited = traverseSafDocumentTree("root") { dirId ->
+            if (dirId == "dirFail") error("unreadable directory")
+            tree[dirId].orEmpty()
+        }
+
+        assertEquals(listOf("f1", "f2", "f3"), visited.map { it.documentId })
+    }
 }

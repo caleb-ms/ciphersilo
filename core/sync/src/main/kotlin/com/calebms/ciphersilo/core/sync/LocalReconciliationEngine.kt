@@ -23,7 +23,8 @@ import java.io.InputStream
 class LocalReconciliationEngine(
     private val localStore: VaultLocalStore,
     private val mediaSource: LocalMediaSource,
-    private val clockEpochMs: () -> Long = System::currentTimeMillis
+    private val clockEpochMs: () -> Long = System::currentTimeMillis,
+    private val reconciliationSafTreeUrisProvider: () -> List<String> = { emptyList() }
 ) {
 
     suspend fun reconcile(
@@ -70,23 +71,7 @@ class LocalReconciliationEngine(
 
         // 2. Discover candidate files matching any CLOUD_ONLY plainSizeBytes across all accessible sources.
         val targetSizes = cloudOnlyBySize.keys.toSet()
-        val candidatesByUri = linkedMapOf<String, LocalMediaCandidate>()
-        for (candidate in mediaSource.scanAllAccessibleMatchingSizes(targetSizes)) {
-            if (candidate.sizeBytes in targetSizes) {
-                candidatesByUri.putIfAbsent(candidate.localUri, candidate)
-            }
-        }
-        // Also scan any already-granted SAF_TREE / FS_PATH rule roots (even when disabled!).
-        for (rule in localStore.getBackupRules()) {
-            if (rule.sourceType == BackupSourceType.SAF_TREE || rule.sourceType == BackupSourceType.FS_PATH) {
-                val scoped = runCatching { mediaSource.scanRule(rule) }.getOrDefault(emptyList())
-                for (candidate in scoped) {
-                    if (candidate.sizeBytes in targetSizes) {
-                        candidatesByUri.putIfAbsent(candidate.localUri, candidate)
-                    }
-                }
-            }
-        }
+        val candidatesByUri = collectCandidatesForSizes(targetSizes)
 
         // 3. Stream BLAKE3-256 only for size-matched candidates and link exact hash matches.
         var matched = 0
@@ -130,18 +115,7 @@ class LocalReconciliationEngine(
      * BLAKE3 match already exists on this phone, links `localUri` in Room and returns it.
      */
     suspend fun findLocalMatchForSingleFile(file: VaultFile): String? = withContext(Dispatchers.IO) {
-        val targetSizes = setOf(file.plainSizeBytes)
-        val candidates = linkedMapOf<String, LocalMediaCandidate>()
-        for (c in mediaSource.scanAllAccessibleMatchingSizes(targetSizes)) {
-            if (c.sizeBytes == file.plainSizeBytes) candidates.putIfAbsent(c.localUri, c)
-        }
-        for (rule in localStore.getBackupRules()) {
-            if (rule.sourceType == BackupSourceType.SAF_TREE || rule.sourceType == BackupSourceType.FS_PATH) {
-                runCatching { mediaSource.scanRule(rule) }.getOrDefault(emptyList()).forEach { c ->
-                    if (c.sizeBytes == file.plainSizeBytes) candidates.putIfAbsent(c.localUri, c)
-                }
-            }
-        }
+        val candidates = collectCandidatesForSizes(setOf(file.plainSizeBytes))
         for (candidate in candidates.values) {
             val hashHex = runCatching {
                 computeStreamingBlake3Hex { mediaSource.openInputStream(candidate.localUri) }
@@ -163,6 +137,48 @@ class LocalReconciliationEngine(
             }
         }
         null
+    }
+
+    private suspend fun collectCandidatesForSizes(
+        targetSizes: Set<Long>
+    ): LinkedHashMap<String, LocalMediaCandidate> {
+        val candidatesByUri = linkedMapOf<String, LocalMediaCandidate>()
+        for (candidate in mediaSource.scanAllAccessibleMatchingSizes(targetSizes)) {
+            if (candidate.sizeBytes in targetSizes) {
+                candidatesByUri.putIfAbsent(candidate.localUri, candidate)
+            }
+        }
+        val rules = localStore.getBackupRules()
+        val safTreeUris = linkedSetOf<String>()
+        reconciliationSafTreeUrisProvider().forEach { uri ->
+            if (uri.isNotBlank()) safTreeUris.add(uri)
+        }
+        rules.forEach { rule ->
+            if (rule.sourceType == BackupSourceType.SAF_TREE && rule.sourceIdentifier.isNotBlank()) {
+                safTreeUris.add(rule.sourceIdentifier)
+            }
+        }
+        for (treeUri in safTreeUris) {
+            val scoped = runCatching {
+                mediaSource.scanSafTreeMatchingSizes(treeUri, targetSizes)
+            }.getOrDefault(emptyList())
+            for (candidate in scoped) {
+                if (candidate.sizeBytes in targetSizes) {
+                    candidatesByUri.putIfAbsent(candidate.localUri, candidate)
+                }
+            }
+        }
+        for (rule in rules) {
+            if (rule.sourceType == BackupSourceType.FS_PATH) {
+                val scoped = runCatching { mediaSource.scanRule(rule) }.getOrDefault(emptyList())
+                for (candidate in scoped) {
+                    if (candidate.sizeBytes in targetSizes) {
+                        candidatesByUri.putIfAbsent(candidate.localUri, candidate)
+                    }
+                }
+            }
+        }
+        return candidatesByUri
     }
 
     private fun computeStreamingBlake3Hex(openStream: () -> InputStream): String {

@@ -644,25 +644,47 @@ class DefaultVaultRepository(
         return CipherSiloResult.Success(Unit)
     }
 
-    override suspend fun triggerSyncNow(): CipherSiloResult<Unit> {
+    override suspend fun triggerSyncNow(): CipherSiloResult<Unit> =
+        triggerSyncNow(ignoreConstraints = false)
+
+    override suspend fun triggerSyncNow(ignoreConstraints: Boolean): CipherSiloResult<Unit> {
         val mk = requireMasterKey() ?: return CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
         val prefs = secretStore.loadSyncPreferences()
+        backupPipeline.checkPreflightConstraints(prefs, ignoreConstraints)?.let { err ->
+            return CipherSiloResult.Failure(err)
+        }
         val result = if (runManualBackupCycle != null) {
             runManualBackupCycle { onProgress ->
                 backupPipeline.runBackupCycle(
                     masterKey = mk,
                     preferences = prefs,
-                    onProgress = onProgress
+                    onProgress = onProgress,
+                    ignoreConstraints = ignoreConstraints
                 )
             }
         } else {
-            backupPipeline.runBackupCycle(mk, prefs)
+            backupPipeline.runBackupCycle(
+                masterKey = mk,
+                preferences = prefs,
+                ignoreConstraints = ignoreConstraints
+            )
         }
         return when (result) {
             is CipherSiloResult.Success -> CipherSiloResult.Success(Unit)
             is CipherSiloResult.Failure -> result
         }
     }
+
+    override suspend fun refreshConnectedDevices(): CipherSiloResult<Unit> = withContext(Dispatchers.IO) {
+        val mk = requireMasterKey() ?: return@withContext CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+        when (val pulled = journalEngine.pullDeviceProfiles(mk)) {
+            is CipherSiloResult.Success -> CipherSiloResult.Success(Unit)
+            is CipherSiloResult.Failure -> pulled
+        }
+    }
+
+    override suspend fun removeConnectedDevice(deviceId: String): CipherSiloResult<Unit> =
+        journalEngine.removeDeviceProfile(deviceId)
 
     override suspend fun pauseSync(): CipherSiloResult<Unit> {
         onPauseSyncRequested()
@@ -674,7 +696,10 @@ class DefaultVaultRepository(
     override suspend fun rebuildLocalIndexFromBucket(): CipherSiloResult<Unit> = withContext(Dispatchers.IO) {
         val mk = requireMasterKey() ?: return@withContext CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
         when (val res = journalEngine.rebuildLocalIndexFromBucket(mk)) {
-            is CipherSiloResult.Success -> CipherSiloResult.Success(Unit)
+            is CipherSiloResult.Success -> {
+                runCatching { journalEngine.pullDeviceProfiles(mk) }
+                CipherSiloResult.Success(Unit)
+            }
             is CipherSiloResult.Failure -> res
         }
     }
@@ -683,6 +708,7 @@ class DefaultVaultRepository(
         val mk = requireMasterKey() ?: return@withContext CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
         when (val pulled = journalEngine.pullRemoteChanges(mk)) {
             is CipherSiloResult.Success -> {
+                runCatching { journalEngine.pullDeviceProfiles(mk) }
                 reconcileLocalMedia()
                 CipherSiloResult.Success(Unit)
             }

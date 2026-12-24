@@ -183,8 +183,15 @@ class RoomVaultLocalStore(
     override fun observeDeviceProfiles(): Flow<List<DeviceProfile>> =
         db.deviceProfileDao().observeAll().map { list -> list.map { it.toDomain() } }
 
+    override suspend fun getDeviceProfile(deviceId: String): DeviceProfile? =
+        db.deviceProfileDao().getByDeviceId(deviceId)?.toDomain()
+
     override suspend fun upsertDeviceProfile(profile: DeviceProfile) {
         db.deviceProfileDao().upsert(profile.toEntity())
+    }
+
+    override suspend fun deleteDeviceProfile(deviceId: String) {
+        db.deviceProfileDao().deleteByDeviceId(deviceId)
     }
 
     override suspend fun <T> runInTransaction(block: suspend () -> T): T =

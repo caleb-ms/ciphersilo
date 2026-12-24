@@ -241,7 +241,7 @@ object CipherSiloNotificationHelper {
 
     fun buildUploadScanningNotification(
         context: Context,
-        phaseText: String = "Scanning and encrypting changes..."
+        phaseText: String = "Checking for new files"
     ): Notification {
         ensureChannels(context)
         val publicVersion = buildPublicNotification(
@@ -253,7 +253,7 @@ object CipherSiloNotificationHelper {
         )
         return NotificationCompat.Builder(context, CHANNEL_ACTIVE_TRANSFERS)
             .setSmallIcon(R.drawable.ic_stat_ciphersilo)
-            .setContentTitle("Backing up files")
+            .setContentTitle("Preparing backup…")
             .setContentText(phaseText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -380,7 +380,7 @@ object CipherSiloNotificationHelper {
         val notification = NotificationCompat.Builder(context, CHANNEL_TRANSFER_ALERTS)
             .setSmallIcon(R.drawable.ic_stat_ciphersilo)
             .setContentTitle("Backup complete")
-            .setContentText("Uploaded $uploadedCount encrypted $noun to your bucket.")
+            .setContentText("$uploadedCount $noun backed up")
             .setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion)

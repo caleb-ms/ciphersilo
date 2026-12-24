@@ -59,7 +59,10 @@ sealed class CipherSiloError(
             override val diagnosticCode: String? = "SSLHandshakeException"
         ) : NetworkError(message, cause, diagnosticCode)
 
-        data class ConstraintNotMet(override val message: String) : NetworkError(message)
+        data class ConstraintNotMet(
+            override val message: String,
+            val canOverrideOnce: Boolean = false
+        ) : NetworkError(message)
 
         data class HttpFailure(
             val statusCode: Int,

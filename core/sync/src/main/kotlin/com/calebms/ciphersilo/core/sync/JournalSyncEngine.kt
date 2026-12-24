@@ -16,6 +16,7 @@ import com.calebms.ciphersilo.core.model.VaultFile
 import com.calebms.ciphersilo.core.model.VaultFolder
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -355,12 +356,19 @@ class JournalSyncEngine(
         masterKey: MasterKey,
         profile: DeviceProfile
     ): CipherSiloResult<Unit> = withContext(ioDispatcher) {
-        val key = CryptoConstants.deviceProfileObjectKey(profile.deviceId)
+        val preservedFirstConnected = profile.firstConnectedAtEpochMs.takeIf { it > 0L }
+            ?: localStore.getDeviceProfile(profile.deviceId)?.firstConnectedAtEpochMs?.takeIf { it > 0L }
+            ?: profile.lastSyncEpochMs
+        val enrichedProfile = profile.copy(
+            platform = profile.platform.ifBlank { "Android" },
+            firstConnectedAtEpochMs = preservedFirstConnected
+        )
+        val key = CryptoConstants.deviceProfileObjectKey(enrichedProfile.deviceId)
         val encrypted = when (val enc = crypto.encryptManifestRecord(
             masterKey = masterKey,
             recordType = ManifestRecordType.DEVICE_PROFILE,
             objectKey = key,
-            payloadJsonUtf8 = json.encodeToString(profile.toDto()),
+            payloadJsonUtf8 = json.encodeToString(enrichedProfile.toDto()),
             compressGzip = true
         )) {
             is CipherSiloResult.Success -> enc.value
@@ -368,7 +376,7 @@ class JournalSyncEngine(
         }
         when (val put = storage.putObject(key, encrypted.size.toLong()) { ByteArrayInputStream(encrypted) }) {
             is CipherSiloResult.Success -> {
-                localStore.upsertDeviceProfile(profile)
+                localStore.upsertDeviceProfile(enrichedProfile)
                 CipherSiloResult.Success(Unit)
             }
             is CipherSiloResult.Failure -> put
@@ -377,24 +385,72 @@ class JournalSyncEngine(
 
     suspend fun pullDeviceProfiles(masterKey: MasterKey): CipherSiloResult<List<DeviceProfile>> = withContext(ioDispatcher) {
         val keys = when (val list = listAllKeys(CryptoConstants.DEVICES_PREFIX)) {
-            is CipherSiloResult.Success -> list.value
+            is CipherSiloResult.Success -> list.value.filter { it.endsWith(".enc") }
             is CipherSiloResult.Failure -> return@withContext list
         }
         val profiles = mutableListOf<DeviceProfile>()
+        val pulledIds = mutableSetOf<String>()
         for (key in keys) {
-            val dto = when (val loaded = downloadAndDecrypt<DeviceProfileDto>(
+            val loaded = downloadAndDecrypt<DeviceProfileDto>(
                 masterKey = masterKey,
                 recordType = ManifestRecordType.DEVICE_PROFILE,
                 objectKey = key
-            )) {
+            )
+            val dto = when (loaded) {
                 is CipherSiloResult.Success -> loaded.value
-                is CipherSiloResult.Failure -> return@withContext loaded
+                is CipherSiloResult.Failure -> {
+                    val err = loaded.error
+                    if (err is CipherSiloError.NetworkError || err is CipherSiloError.AuthError) {
+                        return@withContext loaded
+                    }
+                    // Skip a single malformed/unrecognized entry under devices/ so valid devices still load.
+                    continue
+                }
             }
-            val domain = dto.toDomain()
+            val existing = localStore.getDeviceProfile(dto.deviceId)
+            val preservedFirstConnected = dto.firstConnectedAtEpochMs.takeIf { it > 0L }
+                ?: existing?.firstConnectedAtEpochMs?.takeIf { it > 0L }
+                ?: 0L
+            val domain = dto.toDomain().copy(
+                platform = dto.platform.ifBlank { "Android" },
+                firstConnectedAtEpochMs = preservedFirstConnected
+            )
             localStore.upsertDeviceProfile(domain)
+            pulledIds.add(domain.deviceId)
             profiles.add(domain)
         }
+        // Prune stale local non-current device rows removed from the bucket by another device.
+        val existingDevices = localStore.observeDeviceProfiles().first()
+        for (cached in existingDevices) {
+            if (cached.deviceId != localDeviceId && cached.deviceId !in pulledIds) {
+                localStore.deleteDeviceProfile(cached.deviceId)
+            }
+        }
         CipherSiloResult.Success(profiles)
+    }
+
+    suspend fun removeDeviceProfile(deviceId: String): CipherSiloResult<Unit> = withContext(ioDispatcher) {
+        if (deviceId == localDeviceId) {
+            return@withContext CipherSiloResult.Failure(
+                CipherSiloError.SyncError.SourceUnavailable("Cannot remove this device from the list.")
+            )
+        }
+        val key = CryptoConstants.deviceProfileObjectKey(deviceId)
+        val deleteResult = storage.deleteObject(key)
+        val succeeded = when (deleteResult) {
+            is CipherSiloResult.Success -> true
+            is CipherSiloResult.Failure -> {
+                val err = deleteResult.error
+                err is CipherSiloError.StorageError.ObjectNotFound ||
+                    (err is CipherSiloError.NetworkError.HttpFailure &&
+                        (err.statusCode == 404 || err.providerCode.equals("NoSuchKey", ignoreCase = true)))
+            }
+        }
+        if (!succeeded) {
+            return@withContext deleteResult
+        }
+        localStore.deleteDeviceProfile(deviceId)
+        CipherSiloResult.Success(Unit)
     }
 
     private suspend fun applyJournalOps(ops: List<JournalOpDto>) {

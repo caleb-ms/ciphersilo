@@ -95,9 +95,50 @@ data class LocalMediaCandidate(
 interface LocalMediaSource {
     suspend fun scanRule(rule: BackupRule): List<LocalMediaCandidate>
     suspend fun scanAllAccessibleMatchingSizes(targetSizesBytes: Set<Long>): List<LocalMediaCandidate> = emptyList()
+    suspend fun scanSafTreeMatchingSizes(treeUriString: String, targetSizesBytes: Set<Long>): List<LocalMediaCandidate> = emptyList()
     suspend fun resolveDocumentMetadata(localUri: String): LocalMediaCandidate? = null
     suspend fun exists(localUri: String): Boolean
     fun openInputStream(localUri: String): InputStream
+}
+
+data class SafDocumentEntry(
+    val documentId: String,
+    val displayName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val lastModifiedEpochMs: Long,
+    val isDirectory: Boolean
+)
+
+/**
+ * Pure, JVM-testable BFS traversal over a SAF document tree with cycle protection
+ * (`visitedDocIds`) and per-directory error isolation.
+ */
+fun traverseSafDocumentTree(
+    rootDocId: String,
+    queryChildren: (parentDocId: String) -> List<SafDocumentEntry>
+): List<SafDocumentEntry> {
+    val visitedDirs = mutableSetOf<String>()
+    val visitedFiles = mutableSetOf<String>()
+    val queue = ArrayDeque<String>()
+    val results = mutableListOf<SafDocumentEntry>()
+    if (visitedDirs.add(rootDocId)) {
+        queue.add(rootDocId)
+    }
+    while (queue.isNotEmpty()) {
+        val parentDocId = queue.removeFirst()
+        val children = runCatching { queryChildren(parentDocId) }.getOrDefault(emptyList())
+        for (entry in children) {
+            if (entry.isDirectory) {
+                if (visitedDirs.add(entry.documentId)) {
+                    queue.add(entry.documentId)
+                }
+            } else if (visitedFiles.add(entry.documentId)) {
+                results.add(entry)
+            }
+        }
+    }
+    return results
 }
 
 /**
@@ -465,14 +506,63 @@ class AndroidMediaStoreScanner(
             .toList()
     }
 
-    private fun scanSafTree(rule: BackupRule): List<LocalMediaCandidate> = try {
+    override suspend fun scanSafTreeMatchingSizes(
+        treeUriString: String,
+        targetSizesBytes: Set<Long>
+    ): List<LocalMediaCandidate> {
+        if (targetSizesBytes.isEmpty()) return emptyList()
+        return runCatching {
+            val treeUri = Uri.parse(treeUriString)
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val entries = traverseSafDocumentTree(rootDocId) { parentDocId ->
+                querySafChildren(treeUri, parentDocId)
+            }
+            entries
+                .filter { it.sizeBytes in targetSizesBytes }
+                .map { entry ->
+                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, entry.documentId)
+                    LocalMediaCandidate(
+                        localUri = docUri.toString(),
+                        displayName = entry.displayName,
+                        mimeType = inferMimeTypeFromFileName(entry.displayName, entry.mimeType),
+                        sizeBytes = entry.sizeBytes,
+                        dateAddedEpochMs = entry.lastModifiedEpochMs,
+                        dateModifiedEpochSec = entry.lastModifiedEpochMs / 1000L,
+                        relativePath = treeUriString
+                    )
+                }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun scanSafTree(rule: BackupRule): List<LocalMediaCandidate> = runCatching {
         val treeUri = Uri.parse(rule.sourceIdentifier)
         val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
         val cursorSec = rule.lastScanCursor?.toLongOrNull() ?: 0L
-        val results = mutableListOf<LocalMediaCandidate>()
-        val queue = ArrayDeque<String>()
-        queue.add(rootDocId)
+        traverseSafDocumentTree(rootDocId) { parentDocId ->
+            querySafChildren(treeUri, parentDocId)
+        }
+            .filter { entry ->
+                entry.sizeBytes > 0L &&
+                    (entry.lastModifiedEpochMs / 1000L) >= cursorSec &&
+                    (rule.includeVideos || !entry.mimeType.startsWith("video/"))
+            }
+            .map { entry ->
+                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, entry.documentId)
+                LocalMediaCandidate(
+                    localUri = docUri.toString(),
+                    displayName = entry.displayName,
+                    mimeType = entry.mimeType,
+                    sizeBytes = entry.sizeBytes,
+                    dateAddedEpochMs = entry.lastModifiedEpochMs,
+                    dateModifiedEpochSec = entry.lastModifiedEpochMs / 1000L,
+                    relativePath = rule.sourceLabel
+                )
+            }
+            .sortedBy { it.dateModifiedEpochSec }
+    }.getOrDefault(emptyList())
 
+    private fun querySafChildren(treeUri: Uri, parentDocId: String): List<SafDocumentEntry> {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
@@ -480,49 +570,34 @@ class AndroidMediaStoreScanner(
             DocumentsContract.Document.COLUMN_SIZE,
             DocumentsContract.Document.COLUMN_LAST_MODIFIED
         )
+        val entries = mutableListOf<SafDocumentEntry>()
+        context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+            val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
 
-        while (queue.isNotEmpty()) {
-            val parentDocId = queue.removeFirst()
-            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
-            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-                val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-
-                while (cursor.moveToNext()) {
-                    val docId = if (idIdx >= 0) cursor.getString(idIdx) ?: continue else continue
-                    val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) ?: "application/octet-stream" else "application/octet-stream"
-                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                        queue.add(docId)
-                        continue
-                    }
-                    if (!rule.includeVideos && mime.startsWith("video/")) continue
-                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
-                    if (size <= 0L) continue
-                    val modMs = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
-                    val modSec = modMs / 1000L
-                    if (modSec < cursorSec) continue
-                    val name = if (nameIdx >= 0) cursor.getString(nameIdx) ?: "file" else "file"
-                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                    results.add(
-                        LocalMediaCandidate(
-                            localUri = docUri.toString(),
-                            displayName = name,
-                            mimeType = mime,
-                            sizeBytes = size,
-                            dateAddedEpochMs = modMs,
-                            dateModifiedEpochSec = modSec,
-                            relativePath = rule.sourceLabel
-                        )
+            while (cursor.moveToNext()) {
+                val docId = if (idIdx >= 0) cursor.getString(idIdx) ?: continue else continue
+                val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) ?: "application/octet-stream" else "application/octet-stream"
+                val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                val size = if (!isDir && sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                val modMs = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
+                val name = if (nameIdx >= 0) cursor.getString(nameIdx) ?: "file" else "file"
+                entries.add(
+                    SafDocumentEntry(
+                        documentId = docId,
+                        displayName = name,
+                        mimeType = mime,
+                        sizeBytes = size,
+                        lastModifiedEpochMs = modMs,
+                        isDirectory = isDir
                     )
-                }
+                )
             }
         }
-        results.sortedBy { it.dateModifiedEpochSec }
-    } catch (_: Throwable) {
-        emptyList()
+        return entries
     }
 
     companion object {

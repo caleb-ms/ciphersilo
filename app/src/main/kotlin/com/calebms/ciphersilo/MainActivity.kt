@@ -114,6 +114,7 @@ import com.calebms.ciphersilo.core.model.CipherSiloResult
 import com.calebms.ciphersilo.core.model.ThemeMode
 import com.calebms.ciphersilo.core.model.VaultFile
 import com.calebms.ciphersilo.core.sync.VaultBootstrapper
+import com.calebms.ciphersilo.core.sync.formatSafTreeDisplayName
 import com.calebms.ciphersilo.feature.dashboard.DashboardController
 import com.calebms.ciphersilo.feature.dashboard.DashboardScreen
 import com.calebms.ciphersilo.feature.onboarding.AndroidCredentialManagerBridge
@@ -138,6 +139,7 @@ class MainActivity : FragmentActivity() {
     private lateinit var container: AppContainer
     private val notificationsEnabledFlow = MutableStateFlow(false)
     private val hasMediaPermissionFlow = MutableStateFlow(false)
+    private val hasAllFilesAccessFlow = MutableStateFlow(false)
     private var lastBackgroundedElapsedMs: Long = 0L
     private var suppressNextAutoLock: Boolean = false
     private var isMediaViewerOpen: Boolean = false
@@ -154,6 +156,7 @@ class MainActivity : FragmentActivity() {
         container = (application as CipherSiloApplication).container
         refreshNotificationStatus()
         refreshMediaPermissionStatus()
+        refreshAllFilesAccessStatus()
 
         val aboutInfo = AppAboutInfo(
             versionName = BuildConfig.VERSION_NAME,
@@ -166,6 +169,10 @@ class MainActivity : FragmentActivity() {
             val themeMode by container.themeMode.collectAsState()
             val blockViewerScreenshots by container.blockViewerScreenshots.collectAsState()
             val loadCloudThumbnailsOnMobileData by container.loadCloudThumbnailsOnMobileData.collectAsState()
+            val lastBackgroundCheckAtEpochMs by container.lastBackgroundCheckAtEpochMs.collectAsState()
+            val savedReconciliationFolderCount by container.savedReconciliationFolderCount.collectAsState()
+            val reconciliationBannerDismissed by container.reconciliationBannerDismissed.collectAsState()
+            val customDownloadTreeUri by container.customDownloadTreeUri.collectAsState()
             val systemDark = isSystemInDarkTheme()
             val useDarkTheme = when (themeMode) {
                 ThemeMode.SYSTEM -> systemDark
@@ -186,6 +193,7 @@ class MainActivity : FragmentActivity() {
                 val session by container.sessionState.collectAsState()
                 val notificationsEnabled by notificationsEnabledFlow.collectAsState()
                 val hasMediaPermission by hasMediaPermissionFlow.collectAsState()
+                val hasAllFilesAccess by hasAllFilesAccessFlow.collectAsState()
                 val rootSnackbarHost = remember { SnackbarHostState() }
                 val uiScope = rememberCoroutineScope()
                 val showSnackbar: (String) -> Unit = { message ->
@@ -345,6 +353,34 @@ class MainActivity : FragmentActivity() {
                             showUndoSnackbar = showUndoSnackbar,
                             notificationsEnabled = notificationsEnabled,
                             hasMediaPermission = hasMediaPermission,
+                            hasAllFilesAccess = hasAllFilesAccess,
+                            savedReconciliationFolderCount = savedReconciliationFolderCount,
+                            isScanBannerDismissed = reconciliationBannerDismissed,
+                            onDismissScanBanner = { container.dismissReconciliationBanner() },
+                            onSaveReconciliationFolder = { uriString ->
+                                container.addReconciliationSafTreeUri(uriString)
+                            },
+                            customDownloadTreeUri = customDownloadTreeUri,
+                            onSaveCustomDownloadFolder = { treeUri ->
+                                val perms = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                val took = runCatching {
+                                    contentResolver.takePersistableUriPermission(treeUri, perms)
+                                    true
+                                }.getOrDefault(false)
+                                if (took) {
+                                    val uriStr = treeUri.toString()
+                                    container.setCustomDownloadTreeUri(uriStr)
+                                    showSnackbar("Download location set to ${formatSafTreeDisplayName(uriStr)}")
+                                } else {
+                                    showSnackbar("Unable to save folder permission. Please select a subfolder instead.")
+                                }
+                            },
+                            onResetCustomDownloadFolder = { scope ->
+                                scope.launch {
+                                    container.resetCustomDownloadTreeUri()
+                                    showSnackbar("Download location reset to CipherSilo folders (Default).")
+                                }
+                            },
                             onRequestMediaPermissionAndScan = {
                                 pendingScanAfterPermission = true
                                 suppressNextAutoLock = true
@@ -357,6 +393,11 @@ class MainActivity : FragmentActivity() {
                             onToggleBlockViewerScreenshots = { container.setBlockViewerScreenshots(it) },
                             loadCloudThumbnailsOnMobileData = loadCloudThumbnailsOnMobileData,
                             onToggleCloudThumbnailsOnMobileData = { container.setLoadCloudThumbnailsOnMobileData(it) },
+                            lastBackgroundCheckAtEpochMs = lastBackgroundCheckAtEpochMs,
+                            onOpenAppBatterySettings = {
+                                suppressNextAutoLock = true
+                                openAppDetailsSettings(showSnackbar)
+                            },
                             onMediaViewerOpenChanged = { open -> isMediaViewerOpen = open },
                             aboutInfo = aboutInfo,
                             onOpenUrl = { url -> openExternalUrl(url, showSnackbar) },
@@ -409,6 +450,9 @@ class MainActivity : FragmentActivity() {
         suppressNextAutoLock = false
         refreshNotificationStatus()
         refreshMediaPermissionStatus()
+        refreshAllFilesAccessStatus()
+        container.refreshLastBackgroundCheckAt()
+        container.getActiveReconciliationSafTreeUris()
     }
 
     override fun onStop() {
@@ -520,6 +564,12 @@ class MainActivity : FragmentActivity() {
         return granted
     }
 
+    private fun refreshAllFilesAccessStatus() {
+        hasAllFilesAccessFlow.value = BuildConfig.ALLOW_ALL_FILES_ACCESS && (
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+            )
+    }
+
     private fun handleConfigureNotifications(showSnackbar: (String) -> Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationsEnabledFlow.value) {
             val prefs = getSharedPreferences("ciphersilo_ui_prefs", Context.MODE_PRIVATE)
@@ -554,6 +604,14 @@ class MainActivity : FragmentActivity() {
             }
     }
 
+    private fun openAppDetailsSettings(showSnackbar: (String) -> Unit) {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.parse("package:$packageName")
+        }
+        runCatching { startActivity(intent) }
+            .onFailure { showSnackbar("Unable to open app settings.") }
+    }
+
     private fun openExternalUrl(url: String, showSnackbar: (String) -> Unit) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
         runCatching { startActivity(intent) }
@@ -561,12 +619,12 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun openPlayStoreListing(showSnackbar: (String) -> Unit) {
-        val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageName"))
+        val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$PRODUCTION_APPLICATION_ID"))
         runCatching { startActivity(marketIntent) }
             .onFailure {
                 val webIntent = Intent(
                     Intent.ACTION_VIEW,
-                    Uri.parse("https://play.google.com/store/apps/details?id=$packageName")
+                    Uri.parse("https://play.google.com/store/apps/details?id=$PRODUCTION_APPLICATION_ID")
                 )
                 runCatching { startActivity(webIntent) }
                     .onFailure { showSnackbar("No app available to open link.") }
@@ -622,6 +680,7 @@ class MainActivity : FragmentActivity() {
 
     companion object {
         private const val BIOMETRIC_RESUME_GRACE_MS = 3_000L
+        private const val PRODUCTION_APPLICATION_ID = "com.calebms.ciphersilo"
     }
 }
 
@@ -659,6 +718,14 @@ private fun UnlockedAppShell(
     showUndoSnackbar: (String, String, () -> Unit) -> Unit,
     notificationsEnabled: Boolean,
     hasMediaPermission: Boolean,
+    hasAllFilesAccess: Boolean,
+    savedReconciliationFolderCount: Int,
+    isScanBannerDismissed: Boolean,
+    onDismissScanBanner: () -> Unit,
+    onSaveReconciliationFolder: (String) -> Unit,
+    customDownloadTreeUri: String?,
+    onSaveCustomDownloadFolder: (Uri) -> Unit,
+    onResetCustomDownloadFolder: (kotlinx.coroutines.CoroutineScope) -> Unit,
     onRequestMediaPermissionAndScan: () -> Unit,
     themeMode: ThemeMode,
     useDarkTheme: Boolean,
@@ -667,6 +734,8 @@ private fun UnlockedAppShell(
     onToggleBlockViewerScreenshots: (Boolean) -> Unit,
     loadCloudThumbnailsOnMobileData: Boolean,
     onToggleCloudThumbnailsOnMobileData: (Boolean) -> Unit,
+    lastBackgroundCheckAtEpochMs: Long?,
+    onOpenAppBatterySettings: () -> Unit,
     onMediaViewerOpenChanged: (Boolean) -> Unit,
     aboutInfo: AppAboutInfo,
     onOpenUrl: (String) -> Unit,
@@ -722,6 +791,38 @@ private fun UnlockedAppShell(
                 )
                 dashboardController.syncNow()
             }
+        }
+    }
+
+    val reconciliationFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            onTakePersistableReadPermission(treeUri)
+            onSaveReconciliationFolder(treeUri.toString())
+            scope.launch {
+                vaultController.scanDeviceForLocalBackups(fromPickedFolder = true)
+            }
+        }
+    }
+
+    val settingsReconciliationFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            onTakePersistableReadPermission(treeUri)
+            onSaveReconciliationFolder(treeUri.toString())
+            scope.launch {
+                settingsController.scanDeviceForLocalMatches(fromPickedFolder = true)
+            }
+        }
+    }
+
+    val customDownloadFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            onSaveCustomDownloadFolder(treeUri)
         }
     }
 
@@ -799,7 +900,8 @@ private fun UnlockedAppShell(
                             onBeforeExternalLaunch()
                             manualFilesLauncher.launch(arrayOf("*/*"))
                         },
-                        onShowSnackbar = showSnackbar
+                        onShowSnackbar = showSnackbar,
+                        onShowActionSnackbar = showUndoSnackbar
                     )
                     1 -> VaultScreen(
                         controller = vaultController,
@@ -808,6 +910,14 @@ private fun UnlockedAppShell(
                         loadCloudThumbnailsOnMobileData = loadCloudThumbnailsOnMobileData,
                         hasMediaPermission = hasMediaPermission,
                         onRequestMediaPermissionAndScan = onRequestMediaPermissionAndScan,
+                        canPickFolderToMatch = !hasAllFilesAccess,
+                        savedReconciliationFolderCount = savedReconciliationFolderCount,
+                        isScanBannerDismissed = isScanBannerDismissed,
+                        onDismissScanBanner = onDismissScanBanner,
+                        onPickFolderToMatch = {
+                            onBeforeExternalLaunch()
+                            reconciliationFolderLauncher.launch(null)
+                        },
                         onOpenPhotoViewer = { photos, initialId ->
                             activePhotoViewer = photos to initialId
                         },
@@ -844,6 +954,27 @@ private fun UnlockedAppShell(
                         onSelectThemeMode = onSelectThemeMode,
                         bucketPreset = session.bucketConfig.preset,
                         aboutInfo = aboutInfo,
+                        localDeviceId = session.localDeviceId,
+                        lastBackgroundCheckAtEpochMs = lastBackgroundCheckAtEpochMs,
+                        onOpenAppBatterySettings = onOpenAppBatterySettings,
+                        customDownloadFolderLabel = customDownloadTreeUri?.let { formatSafTreeDisplayName(it) },
+                        onChooseCustomDownloadFolder = {
+                            onBeforeExternalLaunch()
+                            customDownloadFolderLauncher.launch(null)
+                        },
+                        onResetCustomDownloadFolder = { onResetCustomDownloadFolder(scope) },
+                        savedReconciliationFolderCount = savedReconciliationFolderCount,
+                        onScanDeviceForMatches = {
+                            if (!hasMediaPermission) {
+                                onRequestMediaPermissionAndScan()
+                            } else {
+                                scope.launch { settingsController.scanDeviceForLocalMatches() }
+                            }
+                        },
+                        onPickFolderToMatch = {
+                            onBeforeExternalLaunch()
+                            settingsReconciliationFolderLauncher.launch(null)
+                        },
                         onOpenUrl = onOpenUrl,
                         onRateOnPlay = onRateOnPlay,
                         onShowSnackbar = showSnackbar

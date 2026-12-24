@@ -36,6 +36,9 @@ object BackupWorkerRegistry {
 
     @Volatile
     var onCancelAction: (suspend () -> Unit)? = null
+
+    @Volatile
+    var onBackgroundCheckStarted: ((epochMs: Long) -> Unit)? = null
 }
 
 class AutoBackupWorker(
@@ -52,6 +55,16 @@ class AutoBackupWorker(
     }
 
     override suspend fun doWork(): Result {
+        val checkedAtEpochMs = System.currentTimeMillis()
+        runCatching {
+            applicationContext
+                .getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(KEY_LAST_BACKGROUND_CHECK_AT, checkedAtEpochMs)
+                .apply()
+        }
+        BackupWorkerRegistry.onBackgroundCheckStarted?.invoke(checkedAtEpochMs)
+
         val activeRunner = BackupWorkerRegistry.runner ?: return Result.success()
         CipherSiloNotificationHelper.ensureChannels(applicationContext)
         val initialNotification = CipherSiloNotificationHelper.buildUploadScanningNotification(applicationContext)
@@ -152,6 +165,8 @@ class AutoBackupWorker(
     companion object {
         const val CHANNEL_ID = CipherSiloNotificationHelper.CHANNEL_ACTIVE_TRANSFERS
         const val NOTIFICATION_ID = CipherSiloNotificationHelper.UPLOAD_PROGRESS_ID
+        const val UI_PREFS_NAME = "ciphersilo_ui_prefs"
+        const val KEY_LAST_BACKGROUND_CHECK_AT = "last_background_check_at"
     }
 }
 

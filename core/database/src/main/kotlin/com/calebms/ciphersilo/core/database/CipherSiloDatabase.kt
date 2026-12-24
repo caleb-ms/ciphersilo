@@ -18,7 +18,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SyncWatermarkEntity::class,
         DeviceProfileEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class CipherSiloDatabase : RoomDatabase() {
@@ -48,13 +48,20 @@ abstract class CipherSiloDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE devices ADD COLUMN platform TEXT NOT NULL DEFAULT 'Android'")
+                db.execSQL("ALTER TABLE devices ADD COLUMN firstConnectedAt INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun create(context: Context): CipherSiloDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 CipherSiloDatabase::class.java,
                 DB_NAME
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
     }
 }
