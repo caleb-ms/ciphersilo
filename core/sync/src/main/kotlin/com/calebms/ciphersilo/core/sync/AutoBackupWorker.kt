@@ -3,6 +3,7 @@ package com.calebms.ciphersilo.core.sync
 import android.app.ForegroundServiceStartNotAllowedException
 import android.content.Context
 import android.os.Build
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -17,8 +18,42 @@ import com.calebms.ciphersilo.core.model.CipherSiloError
 import com.calebms.ciphersilo.core.model.CipherSiloResult
 import com.calebms.ciphersilo.core.model.NetworkConstraint
 import com.calebms.ciphersilo.core.model.SyncPreferences
+import com.calebms.ciphersilo.core.storage.isTransientRetryable
 import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
+
+enum class AutoBackupWorkerOutcome {
+    SUCCESS,
+    RETRY,
+    FAILURE
+}
+
+/**
+ * Pure JVM-testable policy mapping a backup cycle outcome to WorkManager's result:
+ * - Transient network/5xx/429 errors -> [AutoBackupWorkerOutcome.RETRY]
+ * - Already running or constraint unmet -> [AutoBackupWorkerOutcome.SUCCESS]
+ * - Permanent auth/bucket/crypto errors -> [AutoBackupWorkerOutcome.FAILURE]
+ */
+fun classifyAutoBackupWorkerOutcome(result: CipherSiloResult<BackupCycleReport>): AutoBackupWorkerOutcome =
+    when (result) {
+        is CipherSiloResult.Success -> {
+            val report = result.value
+            if (!report.wasPaused && report.failedCount > 0 && report.hasTransientFailure) {
+                AutoBackupWorkerOutcome.RETRY
+            } else {
+                AutoBackupWorkerOutcome.SUCCESS
+            }
+        }
+        is CipherSiloResult.Failure -> {
+            val err = result.error
+            when {
+                err is CipherSiloError.SyncError.SyncAlreadyRunning -> AutoBackupWorkerOutcome.SUCCESS
+                err is CipherSiloError.NetworkError.ConstraintNotMet -> AutoBackupWorkerOutcome.SUCCESS
+                isTransientRetryable(err) -> AutoBackupWorkerOutcome.RETRY
+                else -> AutoBackupWorkerOutcome.FAILURE
+            }
+        }
+    }
 
 /**
  * Runtime hook registered by `:app` to provide the active unlocked vault's backup runner
@@ -102,37 +137,42 @@ class AutoBackupWorker(
                 }
             }
 
-            when (result) {
-                is CipherSiloResult.Success -> {
-                    val report = result.value
-                    if (!report.wasPaused) {
-                        if (report.failedCount > 0) {
-                            CipherSiloNotificationHelper.notifyBackupFailed(
-                                context = applicationContext,
-                                failedCount = report.failedCount,
-                                errorSummary = null
-                            )
-                        } else if (NotificationPolicy.shouldPostBackupCompletionAlert(report.uploadedCount, report.failedCount)) {
-                            CipherSiloNotificationHelper.notifyBackupComplete(
-                                context = applicationContext,
-                                uploadedCount = report.uploadedCount
-                            )
+            when (classifyAutoBackupWorkerOutcome(result)) {
+                AutoBackupWorkerOutcome.SUCCESS -> {
+                    if (result is CipherSiloResult.Success) {
+                        val report = result.value
+                        if (!report.wasPaused) {
+                            if (report.failedCount > 0) {
+                                CipherSiloNotificationHelper.notifyBackupFailed(
+                                    context = applicationContext,
+                                    failedCount = report.failedCount,
+                                    errorSummary = null
+                                )
+                            } else if (NotificationPolicy.shouldPostBackupCompletionAlert(report.uploadedCount, report.failedCount)) {
+                                CipherSiloNotificationHelper.notifyBackupComplete(
+                                    context = applicationContext,
+                                    uploadedCount = report.uploadedCount
+                                )
+                            }
                         }
                     }
                     Result.success()
                 }
-                is CipherSiloResult.Failure -> {
-                    val err = result.error
-                    if (err !is CipherSiloError.SyncError.SyncAlreadyRunning &&
-                        err !is CipherSiloError.NetworkError.ConstraintNotMet
-                    ) {
-                        CipherSiloNotificationHelper.notifyBackupFailed(
-                            context = applicationContext,
-                            failedCount = 1,
-                            errorSummary = err.message
-                        )
-                    }
+                AutoBackupWorkerOutcome.RETRY -> {
                     Result.retry()
+                }
+                AutoBackupWorkerOutcome.FAILURE -> {
+                    if (result is CipherSiloResult.Failure) {
+                        val err = result.error
+                        if (err !is CipherSiloError.AuthError.VaultLocked) {
+                            CipherSiloNotificationHelper.notifyBackupFailed(
+                                context = applicationContext,
+                                failedCount = 1,
+                                errorSummary = err.message
+                            )
+                        }
+                    }
+                    Result.failure()
                 }
             }
         } catch (cancel: CancellationException) {
@@ -173,7 +213,7 @@ class AutoBackupWorker(
 class BackupWorkScheduler(
     private val workManager: WorkManager
 ) {
-    fun applySchedule(prefs: SyncPreferences) {
+    fun applySchedule(prefs: SyncPreferences, replaceExisting: Boolean = false) {
         val interval = prefs.periodicIntervalMinutes
         if (interval == null || interval <= 0L) {
             workManager.cancelUniqueWork(PERIODIC_WORK_NAME)
@@ -185,10 +225,11 @@ class BackupWorkScheduler(
             TimeUnit.MINUTES
         )
             .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15L, TimeUnit.MINUTES)
             .build()
         workManager.enqueueUniquePeriodicWork(
             PERIODIC_WORK_NAME,
-            ExistingPeriodicWorkPolicy.UPDATE,
+            if (replaceExisting) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP,
             request
         )
     }
@@ -196,6 +237,7 @@ class BackupWorkScheduler(
     fun enqueueImmediateSync(prefs: SyncPreferences) {
         val request = OneTimeWorkRequestBuilder<AutoBackupWorker>()
             .setConstraints(buildConstraints(prefs))
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15L, TimeUnit.MINUTES)
             .build()
         workManager.enqueueUniqueWork(
             IMMEDIATE_WORK_NAME,

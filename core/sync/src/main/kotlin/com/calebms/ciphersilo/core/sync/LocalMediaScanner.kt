@@ -429,8 +429,18 @@ class AndroidMediaStoreScanner(
             projection.add(MediaStore.MediaColumns.DATA)
         }
 
-        val selection = "${MediaStore.MediaColumns.DATE_MODIFIED} >= ? AND ${MediaStore.MediaColumns.SIZE} > 0"
-        val selectionArgs = arrayOf(minDateModifiedSec.toString())
+        val selectionParts = mutableListOf(
+            "(${MediaStore.MediaColumns.DATE_MODIFIED} >= ? OR ${MediaStore.MediaColumns.DATE_ADDED} >= ?)",
+            "${MediaStore.MediaColumns.SIZE} > 0"
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            selectionParts.add("${MediaStore.MediaColumns.IS_PENDING} = 0")
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            selectionParts.add("${MediaStore.MediaColumns.IS_TRASHED} = 0")
+        }
+        val selection = selectionParts.joinToString(" AND ")
+        val selectionArgs = arrayOf(minDateModifiedSec.toString(), minDateModifiedSec.toString())
         val items = mutableListOf<LocalMediaCandidate>()
 
         context.contentResolver.query(
@@ -490,7 +500,7 @@ class AndroidMediaStoreScanner(
             .mapNotNull { file ->
                 val modSec = file.lastModified() / 1000L
                 if (modSec < cursorSec) return@mapNotNull null
-                val mime = URLConnection.guessContentTypeFromName(file.name) ?: "application/octet-stream"
+                val mime = inferMimeTypeFromFileName(file.name)
                 if (!rule.includeVideos && mime.startsWith("video/")) return@mapNotNull null
                 LocalMediaCandidate(
                     localUri = file.absolutePath,
@@ -551,7 +561,7 @@ class AndroidMediaStoreScanner(
                 LocalMediaCandidate(
                     localUri = docUri.toString(),
                     displayName = entry.displayName,
-                    mimeType = entry.mimeType,
+                    mimeType = inferMimeTypeFromFileName(entry.displayName, entry.mimeType),
                     sizeBytes = entry.sizeBytes,
                     dateAddedEpochMs = entry.lastModifiedEpochMs,
                     dateModifiedEpochSec = entry.lastModifiedEpochMs / 1000L,

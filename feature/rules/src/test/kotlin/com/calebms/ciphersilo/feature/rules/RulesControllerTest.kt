@@ -94,4 +94,40 @@ class RulesControllerTest {
         assertEquals(NetworkConstraint.WIFI_AND_MOBILE, prefs.prefs.value.networkConstraint)
         assertTrue(prefs.prefs.value.requireCharging)
     }
+
+    @Test
+    fun reEnablingRuleOrEnablingVideosResetsScanCursor() = runTest {
+        val repo = FakeRulesRepo()
+        val prefs = FakePrefsGateway()
+        val controller = RulesController(repo, prefs, allowAllFilesAccess = false)
+
+        val ruleWithCursor = BackupRule(
+            ruleId = "r-cam",
+            sourceType = BackupSourceType.MEDIASTORE_BUCKET,
+            sourceIdentifier = "DCIM/Camera",
+            sourceLabel = "Camera",
+            targetFolderId = "main-root",
+            enabled = false,
+            includeVideos = false,
+            createdAtEpochMs = 1L,
+            lastScanCursor = "1700000000"
+        )
+        repo.upsertBackupRule(ruleWithCursor)
+
+        // Enabling a disabled rule resets lastScanCursor so missed files are caught.
+        controller.toggleRuleEnabled(ruleWithCursor, enabled = true)
+        assertEquals(null, repo.rules.value.first { it.ruleId == "r-cam" }.lastScanCursor)
+
+        // Turning includeVideos from false -> true resets lastScanCursor so existing videos are caught.
+        val enabledWithoutVideos = ruleWithCursor.copy(enabled = true, includeVideos = false, lastScanCursor = "1700000100")
+        repo.upsertBackupRule(enabledWithoutVideos)
+        controller.toggleIncludeVideos(enabledWithoutVideos, includeVideos = true)
+        assertEquals(null, repo.rules.value.first { it.ruleId == "r-cam" }.lastScanCursor)
+
+        // Turning includeVideos OFF keeps the cursor intact.
+        val enabledWithVideos = enabledWithoutVideos.copy(includeVideos = true, lastScanCursor = "1700000200")
+        repo.upsertBackupRule(enabledWithVideos)
+        controller.toggleIncludeVideos(enabledWithVideos, includeVideos = false)
+        assertEquals("1700000200", repo.rules.value.first { it.ruleId == "r-cam" }.lastScanCursor)
+    }
 }
