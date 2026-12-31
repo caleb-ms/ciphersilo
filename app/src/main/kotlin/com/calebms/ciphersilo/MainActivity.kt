@@ -58,6 +58,7 @@ import androidx.compose.material.icons.rounded.SpaceDashboard
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -65,6 +66,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarDefaults
@@ -80,6 +82,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -108,9 +111,12 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentActivity
 import com.calebms.ciphersilo.core.model.BackupSourceType
 import com.calebms.ciphersilo.core.model.CipherSiloResult
+import com.calebms.ciphersilo.core.model.LocalPresenceState
+import com.calebms.ciphersilo.core.model.PreviewLoadState
 import com.calebms.ciphersilo.core.model.ThemeMode
 import com.calebms.ciphersilo.core.model.VaultFile
 import com.calebms.ciphersilo.core.sync.VaultBootstrapper
@@ -126,13 +132,18 @@ import com.calebms.ciphersilo.feature.rules.RulesController
 import com.calebms.ciphersilo.feature.rules.SettingsController
 import com.calebms.ciphersilo.feature.rules.SettingsScreen
 import com.calebms.ciphersilo.feature.vault.AudioPlayerOverlay
+import com.calebms.ciphersilo.feature.vault.MarkdownViewerOverlay
+import com.calebms.ciphersilo.feature.vault.PdfViewerOverlay
 import com.calebms.ciphersilo.feature.vault.PhotoViewerOverlay
+import com.calebms.ciphersilo.feature.vault.TextViewerOverlay
 import com.calebms.ciphersilo.feature.vault.VaultBrowserController
 import com.calebms.ciphersilo.feature.vault.VaultScreen
 import com.calebms.ciphersilo.feature.vault.VideoPlayerOverlay
 import com.calebms.ciphersilo.ui.theme.CipherSiloTheme
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import java.io.File
 
 class MainActivity : FragmentActivity() {
 
@@ -143,6 +154,7 @@ class MainActivity : FragmentActivity() {
     private var lastBackgroundedElapsedMs: Long = 0L
     private var suppressNextAutoLock: Boolean = false
     private var isMediaViewerOpen: Boolean = false
+    private var isExternalFileHandoffActive: Boolean = false
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -422,6 +434,9 @@ class MainActivity : FragmentActivity() {
                                 suppressNextAutoLock = true
                                 openLocalFile(uriString, showSnackbar)
                             },
+                            onOpenFileWithChooser = { file, readyUriString ->
+                                openFileWithChooser(file, readyUriString, showSnackbar)
+                            },
                             onAddRootDownloadsRule = { rulesController, scope ->
                                 suppressNextAutoLock = true
                                 handleAddRootDownloadsRule(rulesController, scope, showSnackbar)
@@ -447,18 +462,23 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        val returnedFromHandoff = isExternalFileHandoffActive
+        isExternalFileHandoffActive = false
         suppressNextAutoLock = false
         refreshNotificationStatus()
         refreshMediaPermissionStatus()
         refreshAllFilesAccessStatus()
         container.refreshLastBackgroundCheckAt()
         container.getActiveReconciliationSafTreeUris()
+        if (returnedFromHandoff && !isMediaViewerOpen) {
+            container.clearAllMediaPreviews()
+        }
     }
 
     override fun onStop() {
         super.onStop()
         lastBackgroundedElapsedMs = SystemClock.elapsedRealtime()
-        if (!isMediaViewerOpen || container.isBiometricLockEnabled()) {
+        if (!isExternalFileHandoffActive && (!isMediaViewerOpen || container.isBiometricLockEnabled())) {
             container.clearAllMediaPreviews()
         }
     }
@@ -633,13 +653,85 @@ class MainActivity : FragmentActivity() {
 
     private fun openLocalFile(uriString: String, showSnackbar: (String) -> Unit) {
         val uri = Uri.parse(uriString)
-        val mimeType = runCatching { contentResolver.getType(uri) }.getOrNull() ?: "*/*"
+        val shareUri = wrapFileUriIfNeeded(uri)
+        val mimeType = runCatching { contentResolver.getType(shareUri) }.getOrNull() ?: "*/*"
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mimeType)
+            setDataAndType(shareUri, mimeType)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { startActivity(intent) }
             .onFailure { showSnackbar("Unable to open local file.") }
+    }
+
+    private fun openFileWithChooser(
+        file: VaultFile,
+        readyUriString: String?,
+        showSnackbar: (String) -> Unit
+    ) {
+        val sourceUriString = readyUriString ?: file.localUri
+        if (sourceUriString.isNullOrBlank()) {
+            showSnackbar("File is not available to open yet.")
+            return
+        }
+        val shareUri = runCatching {
+            wrapFileUriIfNeeded(Uri.parse(sourceUriString))
+        }.getOrElse {
+            showSnackbar("Unable to share this file securely.")
+            return
+        }
+        val resolvedMime = resolveShareMimeType(shareUri, file)
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(shareUri, resolvedMime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(viewIntent, "Open ${file.displayName} with")
+        suppressNextAutoLock = true
+        isExternalFileHandoffActive = true
+        runCatching { startActivity(chooser) }
+            .onFailure {
+                isExternalFileHandoffActive = false
+                showSnackbar("No app available to open this file.")
+            }
+    }
+
+    private fun wrapFileUriIfNeeded(uri: Uri): Uri =
+        if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
+            FileProvider.getUriForFile(this, "$packageName.fileprovider", File(uri.path!!))
+        } else {
+            uri
+        }
+
+    private fun resolveShareMimeType(shareUri: Uri, file: VaultFile): String {
+        val fromResolver = runCatching { contentResolver.getType(shareUri) }.getOrNull()
+        if (!fromResolver.isNullOrBlank() && fromResolver != "application/octet-stream") {
+            return fromResolver
+        }
+        val fromFile = file.mimeType.trim()
+        if (fromFile.isNotEmpty() && fromFile != "application/octet-stream") {
+            return fromFile
+        }
+        return when (file.displayName.substringAfterLast('.', "").trim().lowercase()) {
+            "pdf" -> "application/pdf"
+            "md", "markdown" -> "text/markdown"
+            "txt", "log", "ini", "conf", "toml", "kt", "rs", "py", "sh", "ts", "yml", "yaml" -> "text/plain"
+            "json" -> "application/json"
+            "csv" -> "text/csv"
+            "xml" -> "application/xml"
+            "js" -> "application/javascript"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "doc" -> "application/msword"
+            "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            "ppt" -> "application/vnd.ms-powerpoint"
+            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            "xls" -> "application/vnd.ms-excel"
+            "odt" -> "application/vnd.oasis.opendocument.text"
+            "ods" -> "application/vnd.oasis.opendocument.spreadsheet"
+            "odp" -> "application/vnd.oasis.opendocument.presentation"
+            "rtf" -> "application/rtf"
+            "epub" -> "application/epub+zip"
+            "zip" -> "application/zip"
+            else -> "*/*"
+        }
     }
 
     private fun handleAddRootDownloadsRule(
@@ -745,6 +837,7 @@ private fun UnlockedAppShell(
     onBeforeExternalLaunch: () -> Unit,
     onTakePersistableReadPermission: (Uri) -> Unit,
     onOpenLocalFile: (String) -> Unit,
+    onOpenFileWithChooser: (VaultFile, String?) -> Unit,
     onAddRootDownloadsRule: (RulesController, kotlinx.coroutines.CoroutineScope) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -752,6 +845,49 @@ private fun UnlockedAppShell(
     var activePhotoViewer by remember(session) { mutableStateOf<Pair<List<VaultFile>, String>?>(null) }
     var activeVideoPlayer by remember(session) { mutableStateOf<VaultFile?>(null) }
     var activeAudioPlayer by remember(session) { mutableStateOf<VaultFile?>(null) }
+    var activePdfViewer by remember(session) { mutableStateOf<VaultFile?>(null) }
+    var activeMarkdownViewer by remember(session) { mutableStateOf<VaultFile?>(null) }
+    var activeTextViewer by remember(session) { mutableStateOf<VaultFile?>(null) }
+    var pendingExternalOpenFile by remember(session) { mutableStateOf<VaultFile?>(null) }
+    var pendingExternalOpenState by remember(session) { mutableStateOf<PreviewLoadState>(PreviewLoadState.Idle) }
+    var pendingExternalOpenJob by remember(session) { mutableStateOf<Job?>(null) }
+
+    val requestExternalOpen: (VaultFile, String?) -> Unit = { file, readyUriString ->
+        val hasLocal = file.localPresenceState == LocalPresenceState.LOCAL_AND_BACKED_UP &&
+            !file.localUri.isNullOrBlank()
+        when {
+            !readyUriString.isNullOrBlank() -> onOpenFileWithChooser(file, readyUriString)
+            hasLocal -> onOpenFileWithChooser(file, file.localUri)
+            else -> {
+                val cached = session.previewSource.getCachedPreviewUri(file.fileId)
+                if (cached != null) {
+                    onOpenFileWithChooser(file, cached)
+                } else {
+                    pendingExternalOpenJob?.cancel()
+                    pendingExternalOpenFile = file
+                    pendingExternalOpenState = PreviewLoadState.Loading(0L, file.plainSizeBytes)
+                    pendingExternalOpenJob = scope.launch {
+                        session.previewSource.loadPreview(file).collect { state ->
+                            pendingExternalOpenState = state
+                            when (state) {
+                                is PreviewLoadState.Ready -> {
+                                    pendingExternalOpenFile = null
+                                    pendingExternalOpenState = PreviewLoadState.Idle
+                                    onOpenFileWithChooser(file, state.localFileUri)
+                                }
+                                is PreviewLoadState.Error -> {
+                                    pendingExternalOpenFile = null
+                                    pendingExternalOpenState = PreviewLoadState.Idle
+                                    showSnackbar(state.message)
+                                }
+                                else -> Unit
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     val dashboardController = remember(session) { DashboardController(session.repository) }
     val vaultController = remember(session) { VaultBrowserController(session.repository) }
@@ -771,7 +907,12 @@ private fun UnlockedAppShell(
         )
     }
 
-    val anyViewerOpen = activePhotoViewer != null || activeVideoPlayer != null || activeAudioPlayer != null
+    val anyViewerOpen = activePhotoViewer != null ||
+        activeVideoPlayer != null ||
+        activeAudioPlayer != null ||
+        activePdfViewer != null ||
+        activeMarkdownViewer != null ||
+        activeTextViewer != null
     LaunchedEffect(anyViewerOpen) {
         onMediaViewerOpenChanged(anyViewerOpen)
     }
@@ -927,6 +1068,18 @@ private fun UnlockedAppShell(
                         onOpenAudioPlayer = { file ->
                             activeAudioPlayer = file
                         },
+                        onOpenPdfViewer = { file ->
+                            activePdfViewer = file
+                        },
+                        onOpenMarkdownViewer = { file ->
+                            activeMarkdownViewer = file
+                        },
+                        onOpenTextViewer = { file ->
+                            activeTextViewer = file
+                        },
+                        onOpenWithExternalApp = { file ->
+                            requestExternalOpen(file, null)
+                        },
                         onShowSnackbar = showSnackbar,
                         onShowUndoSnackbar = showUndoSnackbar
                     )
@@ -1070,6 +1223,148 @@ private fun UnlockedAppShell(
                 },
                 onDeleteFile = { file ->
                     scope.launch { vaultController.deleteFile(file.fileId) }
+                }
+            )
+        }
+
+        activePdfViewer?.let { pdfFile ->
+            PdfViewerOverlay(
+                file = pdfFile,
+                allFolders = allFolders,
+                previewSource = session.previewSource,
+                flagSecureEnabled = blockViewerScreenshots,
+                darkTheme = useDarkTheme,
+                restoreLightSystemBars = !useDarkTheme,
+                onClose = { activePdfViewer = null },
+                onOpenWithExternalApp = { file, readyUri ->
+                    requestExternalOpen(file, readyUri)
+                },
+                onDownloadFile = { file ->
+                    scope.launch { vaultController.downloadFile(file.fileId) }
+                },
+                onMoveFileToFolder = { fileId, destination ->
+                    scope.launch {
+                        vaultController.moveFilesWithUndo(
+                            fileIds = listOf(fileId),
+                            targetFolderId = destination.folderId,
+                            targetFolderName = destination.name
+                        )
+                    }
+                },
+                onCreateFolder = { parentId, name ->
+                    vaultController.createFolderInParent(parentId, name)
+                },
+                onDeleteFile = { file ->
+                    scope.launch { vaultController.deleteFile(file.fileId) }
+                }
+            )
+        }
+
+        activeMarkdownViewer?.let { mdFile ->
+            MarkdownViewerOverlay(
+                file = mdFile,
+                allFolders = allFolders,
+                previewSource = session.previewSource,
+                flagSecureEnabled = blockViewerScreenshots,
+                darkTheme = useDarkTheme,
+                restoreLightSystemBars = !useDarkTheme,
+                onClose = { activeMarkdownViewer = null },
+                onOpenUrl = onOpenUrl,
+                onOpenWithExternalApp = { file, readyUri ->
+                    requestExternalOpen(file, readyUri)
+                },
+                onDownloadFile = { file ->
+                    scope.launch { vaultController.downloadFile(file.fileId) }
+                },
+                onMoveFileToFolder = { fileId, destination ->
+                    scope.launch {
+                        vaultController.moveFilesWithUndo(
+                            fileIds = listOf(fileId),
+                            targetFolderId = destination.folderId,
+                            targetFolderName = destination.name
+                        )
+                    }
+                },
+                onCreateFolder = { parentId, name ->
+                    vaultController.createFolderInParent(parentId, name)
+                },
+                onDeleteFile = { file ->
+                    scope.launch { vaultController.deleteFile(file.fileId) }
+                }
+            )
+        }
+
+        activeTextViewer?.let { textFile ->
+            TextViewerOverlay(
+                file = textFile,
+                allFolders = allFolders,
+                previewSource = session.previewSource,
+                flagSecureEnabled = blockViewerScreenshots,
+                darkTheme = useDarkTheme,
+                restoreLightSystemBars = !useDarkTheme,
+                onClose = { activeTextViewer = null },
+                onOpenWithExternalApp = { file, readyUri ->
+                    requestExternalOpen(file, readyUri)
+                },
+                onDownloadFile = { file ->
+                    scope.launch { vaultController.downloadFile(file.fileId) }
+                },
+                onMoveFileToFolder = { fileId, destination ->
+                    scope.launch {
+                        vaultController.moveFilesWithUndo(
+                            fileIds = listOf(fileId),
+                            targetFolderId = destination.folderId,
+                            targetFolderName = destination.name
+                        )
+                    }
+                },
+                onCreateFolder = { parentId, name ->
+                    vaultController.createFolderInParent(parentId, name)
+                },
+                onDeleteFile = { file ->
+                    scope.launch { vaultController.deleteFile(file.fileId) }
+                }
+            )
+        }
+
+        pendingExternalOpenFile?.let { file ->
+            val loading = pendingExternalOpenState as? PreviewLoadState.Loading
+            AlertDialog(
+                onDismissRequest = {
+                    pendingExternalOpenJob?.cancel()
+                    session.previewSource.clearPreview(file.fileId)
+                    pendingExternalOpenFile = null
+                    pendingExternalOpenState = PreviewLoadState.Idle
+                },
+                title = { Text("Decrypting file…") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(file.displayName, style = MaterialTheme.typography.bodyMedium)
+                        val progress = if (loading != null && loading.totalBytes > 0L) {
+                            (loading.bytesDecrypted.toFloat() / loading.totalBytes.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            null
+                        }
+                        if (progress != null) {
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = {
+                        pendingExternalOpenJob?.cancel()
+                        session.previewSource.clearPreview(file.fileId)
+                        pendingExternalOpenFile = null
+                        pendingExternalOpenState = PreviewLoadState.Idle
+                    }) {
+                        Text("Cancel")
+                    }
                 }
             )
         }

@@ -22,21 +22,22 @@ internal tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 /**
- * Applies dark obsidian system-bar icon contrast and optional `FLAG_SECURE` strictly while an
- * in-app media viewer is open, restoring the app's normal window state on exit.
+ * Applies system-bar icon contrast and optional `FLAG_SECURE` strictly while an in-app media or
+ * document viewer is open, restoring the app's normal window state on exit.
  */
 @Composable
 internal fun MediaViewerWindowEffects(
     flagSecureEnabled: Boolean,
-    restoreLightSystemBars: Boolean
+    restoreLightSystemBars: Boolean,
+    darkSystemBars: Boolean = true
 ) {
     val context = LocalContext.current
-    DisposableEffect(context, flagSecureEnabled, restoreLightSystemBars) {
+    DisposableEffect(context, flagSecureEnabled, restoreLightSystemBars, darkSystemBars) {
         val window = context.findActivity()?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
 
-        controller?.isAppearanceLightStatusBars = false
-        controller?.isAppearanceLightNavigationBars = false
+        controller?.isAppearanceLightStatusBars = !darkSystemBars
+        controller?.isAppearanceLightNavigationBars = !darkSystemBars
 
         val alreadySecure = window != null &&
             (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0

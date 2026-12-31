@@ -131,4 +131,42 @@ class PreviewMediaCacheManagerTest {
         assertTrue(cancelled)
         assertEquals(0, dir.listFiles()?.size ?: 0)
     }
+
+    @Test
+    fun preservesSafeDocumentExtensionsWithOpaqueNamesAndCleansUp() = runTest {
+        val dir = File(tempFolder.root, "media_preview")
+        val payload = "sample-document-payload".encodeToByteArray()
+        val docs = listOf(
+            sampleFile("doc-pdf", "confidential_tax_return.pdf", payload.size.toLong()).copy(mimeType = "application/pdf"),
+            sampleFile("doc-md", "private_journal.md", payload.size.toLong()).copy(mimeType = "text/markdown"),
+            sampleFile("doc-txt", "secret_notes.txt", payload.size.toLong()).copy(mimeType = "text/plain"),
+            sampleFile("doc-docx", "board_memo.docx", payload.size.toLong())
+                .copy(mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        )
+        val expectedExts = listOf(".pdf", ".md", ".txt", ".docx")
+
+        val manager = PreviewMediaCacheManager(
+            previewDir = dir,
+            availableBytesProvider = { 500L * 1024L * 1024L },
+            decryptToStream = { _, output, _, _ ->
+                output.write(payload)
+                CipherSiloResult.Success(payload.size.toLong())
+            }
+        )
+
+        docs.zip(expectedExts).forEach { (doc, ext) ->
+            val states = manager.loadPreview(doc).toList()
+            val ready = states.last() as PreviewLoadState.Ready
+            assertTrue("Expected $ext suffix in ${ready.localFileUri}", ready.localFileUri.endsWith(ext))
+            val fileName = File(java.net.URI(ready.localFileUri)).name
+            assertTrue(
+                "Cache name leaked plaintext displayName: $fileName",
+                !fileName.contains("confidential") && !fileName.contains("private") &&
+                    !fileName.contains("secret") && !fileName.contains("board")
+            )
+            manager.clearPreview(doc.fileId)
+            assertNull(manager.getCachedPreviewUri(doc.fileId))
+        }
+        assertEquals(0, dir.listFiles()?.size ?: 0)
+    }
 }
