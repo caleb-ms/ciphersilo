@@ -1244,6 +1244,8 @@ private fun SettingsProviderBadge(preset: ProviderPreset) {
         ProviderPreset.CLOUDFLARE_R2 -> R.drawable.ic_provider_cloudflare_r2 to Color(0xFFF38020).copy(alpha = 0.14f)
         ProviderPreset.AWS_S3 -> R.drawable.ic_provider_aws_s3 to Color(0xFFFF9900).copy(alpha = 0.14f)
         ProviderPreset.BACKBLAZE_B2 -> R.drawable.ic_provider_backblaze_b2 to Color(0xFFE21E29).copy(alpha = 0.14f)
+        ProviderPreset.GCS -> R.drawable.ic_provider_gcs to Color(0xFF4285F4).copy(alpha = 0.14f)
+        ProviderPreset.WEBDAV -> R.drawable.ic_provider_webdav to Color(0xFF0082C9).copy(alpha = 0.14f)
         ProviderPreset.CUSTOM_S3 -> R.drawable.ic_provider_custom_s3 to MaterialTheme.colorScheme.primaryContainer
     }
     Box(

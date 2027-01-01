@@ -30,6 +30,7 @@ class OnboardingControllerTest {
     ) : OnboardingGateway {
         var lastInitRules: List<BackupRule> = emptyList()
         var lastInitPrefs: SyncPreferences? = null
+        var lastProbedConfig: BucketConfig? = null
 
         override fun evaluatePassphraseStrength(passphrase: CharArray): PassphraseStrength =
             if (passphrase.size >= 12) PassphraseStrength.STRONG else PassphraseStrength.WEAK
@@ -37,8 +38,10 @@ class OnboardingControllerTest {
         override fun validateRecoveryMnemonic(words: List<String>): Boolean =
             words.size == 24 && words == mnemonicToReturn
 
-        override suspend fun probeBucket(config: BucketConfig): CipherSiloResult<ConnectionProbeResult> =
-            probeResult
+        override suspend fun probeBucket(config: BucketConfig): CipherSiloResult<ConnectionProbeResult> {
+            lastProbedConfig = config
+            return probeResult
+        }
 
         override suspend fun initializeNewVault(
             config: BucketConfig,
@@ -357,5 +360,93 @@ class OnboardingControllerTest {
         assertTrue(controller.state.value.errorActionHint!!.contains("32-character Account ID", ignoreCase = true))
         assertTrue(controller.state.value.errorActionHint!!.contains(".eu.", ignoreCase = true))
         assertEquals("Code: SSLHandshakeException · Region: auto", controller.state.value.errorDiagnosticDetail)
+    }
+
+    @Test
+    fun gcsPresetBuildsPathStyleConfigWithDefaultEndpointAndGuide() = runTest {
+        val gateway = FakeGateway(
+            probeResult = CipherSiloResult.Success(ConnectionProbeResult(true, existingVaultDetected = false))
+        )
+        val controller = OnboardingController(gateway)
+        controller.selectProvider(ProviderPreset.GCS)
+
+        assertEquals(OnboardingStep.PROVIDER_GUIDE, controller.state.value.step)
+        assertEquals("https://storage.googleapis.com", controller.state.value.endpointUrl)
+        assertEquals("auto", controller.state.value.region)
+        assertEquals(5, ProviderGuides.forPreset(ProviderPreset.GCS).cards.size)
+
+        controller.proceedToCredentials()
+        controller.updateCredentials(
+            bucketName = "my-gcs-vault",
+            region = "europe-west1",
+            accessKeyId = "GOOG1ETEST",
+            secretAccessKey = "SECRET"
+        )
+        controller.probeConnection()
+
+        assertEquals(OnboardingStep.NEW_VAULT_PASSPHRASE, controller.state.value.step)
+        val probed = gateway.lastProbedConfig!!
+        assertEquals(ProviderPreset.GCS, probed.preset)
+        assertEquals("https://storage.googleapis.com", probed.endpointUrl)
+        assertEquals("my-gcs-vault", probed.bucketName)
+        assertEquals("europe-west1", probed.region)
+    }
+
+    @Test
+    fun webDavEnforcesHttpsInReleaseAllowsLocalHttpInDebugAndSupportsOptionalSubfolder() = runTest {
+        assertEquals(5, ProviderGuides.forPreset(ProviderPreset.WEBDAV).cards.size)
+
+        // Release mode blocks HTTP even on localhost
+        val releaseGateway = FakeGateway(
+            probeResult = CipherSiloResult.Success(ConnectionProbeResult(true, existingVaultDetected = false))
+        )
+        val releaseController = OnboardingController(releaseGateway, allowInsecureWebDavHttp = false)
+        releaseController.selectProvider(ProviderPreset.WEBDAV)
+        releaseController.proceedToCredentials()
+        releaseController.updateCredentials(
+            endpointUrl = "http://127.0.0.1:8088",
+            accessKeyId = "tester",
+            secretAccessKey = "secretpass"
+        )
+        releaseController.probeConnection()
+        assertTrue(releaseController.state.value.errorMessage!!.contains("HTTPS", ignoreCase = true))
+        assertEquals(null, releaseGateway.lastProbedConfig)
+
+        // Debug mode allows localhost HTTP and blank optional subfolder
+        val debugGateway = FakeGateway(
+            probeResult = CipherSiloResult.Success(ConnectionProbeResult(true, existingVaultDetected = false))
+        )
+        val debugController = OnboardingController(debugGateway, allowInsecureWebDavHttp = true)
+        debugController.selectProvider(ProviderPreset.WEBDAV)
+        debugController.proceedToCredentials()
+        debugController.updateCredentials(
+            endpointUrl = "http://127.0.0.1:8088/",
+            bucketName = "",
+            accessKeyId = "tester",
+            secretAccessKey = "secretpass"
+        )
+        debugController.probeConnection()
+        assertEquals(OnboardingStep.NEW_VAULT_PASSPHRASE, debugController.state.value.step)
+        val probed = debugGateway.lastProbedConfig!!
+        assertEquals(ProviderPreset.WEBDAV, probed.preset)
+        assertEquals("http://127.0.0.1:8088", probed.endpointUrl)
+        assertEquals("", probed.bucketName)
+        assertEquals("ciphersilo:127.0.0.1", probed.credentialManagerId())
+
+        // WebDAV 507 maps to full remote storage message
+        val fullGateway = FakeGateway(
+            probeResult = CipherSiloResult.Failure(CipherSiloError.StorageError.InsufficientRemoteStorage())
+        )
+        val fullController = OnboardingController(fullGateway)
+        fullController.selectProvider(ProviderPreset.WEBDAV)
+        fullController.proceedToCredentials()
+        fullController.updateCredentials(
+            endpointUrl = "https://cloud.example.com/remote.php/dav/files/alice/",
+            bucketName = "CipherSilo",
+            accessKeyId = "alice",
+            secretAccessKey = "app-pass"
+        )
+        fullController.probeConnection()
+        assertTrue(fullController.state.value.errorMessage!!.contains("full", ignoreCase = true))
     }
 }

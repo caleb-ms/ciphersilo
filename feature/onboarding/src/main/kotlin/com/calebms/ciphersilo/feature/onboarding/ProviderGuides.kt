@@ -39,6 +39,18 @@ object ProviderGuides {
         "me-central-1"
     )
 
+    val GCS_REGIONS: List<String> = listOf(
+        "auto",
+        "us-central1",
+        "us-east1",
+        "us-west1",
+        "europe-west1",
+        "europe-west4",
+        "asia-east1",
+        "asia-southeast1",
+        "australia-southeast1"
+    )
+
     private const val AWS_MINIMAL_IAM_POLICY = """{
   "Version": "2012-10-17",
   "Statement": [
@@ -177,6 +189,88 @@ object ProviderGuides {
             optionalJsonSnippetTitle = "Minimal Bucket-Scoped IAM Policy (JSON)",
             optionalJsonSnippet = AWS_MINIMAL_IAM_POLICY
         ),
+        ProviderPreset.GCS to ProviderSetupGuide(
+            preset = ProviderPreset.GCS,
+            subtitle = "S3 interoperability via HMAC keys — zero OAuth or GMS",
+            recommended = false,
+            cards = listOf(
+                ProviderGuideCard(
+                    title = "Create a Private GCS Bucket",
+                    bullets = listOf(
+                        "Open Google Cloud Console → Cloud Storage → Buckets → Create a private bucket.",
+                        "Keep Enforce public access prevention enabled.",
+                        "Billing must be enabled on the GCP project to create active buckets."
+                    )
+                ),
+                ProviderGuideCard(
+                    title = "Open Interoperability Settings",
+                    bullets = listOf(
+                        "Go to Cloud Storage → Settings → Interoperability tab."
+                    )
+                ),
+                ProviderGuideCard(
+                    title = "Create a Service Account HMAC Key",
+                    bullets = listOf(
+                        "Under Service account HMAC, click + Create a key for a service account.",
+                        "Recommended over user-account HMAC keys so permissions can be scoped strictly to one bucket."
+                    )
+                ),
+                ProviderGuideCard(
+                    title = "Grant Bucket-Level Permissions",
+                    bullets = listOf(
+                        "Grant that service account Storage Object Admin (or equivalent read/write/list/delete access) for that specific bucket only."
+                    )
+                ),
+                ProviderGuideCard(
+                    title = "Copy HMAC Keys & Connect",
+                    bullets = listOf(
+                        "Copy the Access key and Secret, then paste them into CipherSilo along with your Bucket name.",
+                        "GCS HMAC keys give CipherSilo S3-compatible access without OAuth or Google Play Services."
+                    ),
+                    warningNote = "Google only displays the HMAC Secret once when created. Save it securely before closing the dialog."
+                )
+            )
+        ),
+        ProviderPreset.WEBDAV to ProviderSetupGuide(
+            preset = ProviderPreset.WEBDAV,
+            subtitle = "Nextcloud, ownCloud, Synology NAS, Hetzner, or self-hosted",
+            recommended = false,
+            cards = listOf(
+                ProviderGuideCard(
+                    title = "Choose a WebDAV Host",
+                    bullets = listOf(
+                        "Use Nextcloud, ownCloud, Synology NAS, Hetzner Storage Box, or any self-hosted WebDAV server."
+                    )
+                ),
+                ProviderGuideCard(
+                    title = "Create a Dedicated App Password",
+                    bullets = listOf(
+                        "Recommended over your main account password.",
+                        "In Nextcloud: Settings → Security → Devices & sessions → Create new app password."
+                    )
+                ),
+                ProviderGuideCard(
+                    title = "Find Your WebDAV URL",
+                    bullets = listOf(
+                        "Example (Nextcloud): https://cloud.example.com/remote.php/dav/files/YOUR_USERNAME/"
+                    )
+                ),
+                ProviderGuideCard(
+                    title = "Optional: Create an Empty Vault Folder",
+                    bullets = listOf(
+                        "Create an empty folder like CipherSilo so your encrypted vault files stay isolated from your other files."
+                    )
+                ),
+                ProviderGuideCard(
+                    title = "Enter Credentials & Test Connection",
+                    bullets = listOf(
+                        "Enter the URL, Username, and App Password in CipherSilo and tap Test Connection.",
+                        "CipherSilo only creates and reads encrypted files inside the selected WebDAV path."
+                    ),
+                    warningNote = "HTTPS is required in release builds to protect your credentials and metadata in transit."
+                )
+            )
+        ),
         ProviderPreset.CUSTOM_S3 to ProviderSetupGuide(
             preset = ProviderPreset.CUSTOM_S3,
             subtitle = "Self-hosted MinIO, Ceph, or compatible S3 API",
@@ -216,6 +310,8 @@ object ProviderGuides {
         guides.getValue(ProviderPreset.CLOUDFLARE_R2),
         guides.getValue(ProviderPreset.AWS_S3),
         guides.getValue(ProviderPreset.BACKBLAZE_B2),
+        guides.getValue(ProviderPreset.GCS),
+        guides.getValue(ProviderPreset.WEBDAV),
         guides.getValue(ProviderPreset.CUSTOM_S3)
     )
 

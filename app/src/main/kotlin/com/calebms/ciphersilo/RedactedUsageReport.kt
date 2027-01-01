@@ -11,7 +11,8 @@ import com.calebms.ciphersilo.core.model.UsageSummary
 fun formatRedactedUsageReport(
     summary: UsageSummary,
     flavor: String,
-    versionName: String
+    versionName: String,
+    isWebDav: Boolean = false
 ): String {
     val totalOps = summary.classAOps + summary.classBOps + summary.freeOps
     return buildString {
@@ -22,9 +23,15 @@ fun formatRedactedUsageReport(
         appendLine("Vault Size (Plain): ${summary.totalVaultPlainBytes} bytes")
         appendLine("Vault Size (Encrypted): ${summary.totalVaultEncryptedBytes} bytes")
         appendLine("Requests Total: $totalOps")
-        appendLine("Class A Ops: ${summary.classAOps}")
-        appendLine("Class B Ops: ${summary.classBOps}")
-        appendLine("Free Ops: ${summary.freeOps}")
+        if (isWebDav) {
+            appendLine("Write Requests: ${summary.classAOps}")
+            appendLine("Read Requests: ${summary.classBOps}")
+            appendLine("Delete Requests: ${summary.freeOps}")
+        } else {
+            appendLine("Class A Ops: ${summary.classAOps}")
+            appendLine("Class B Ops: ${summary.classBOps}")
+            appendLine("Free Ops: ${summary.freeOps}")
+        }
         appendLine("Bytes Uploaded: ${summary.bytesUploaded}")
         appendLine("Bytes Downloaded: ${summary.bytesDownloaded}")
     }.trimEnd()

@@ -60,6 +60,13 @@ class ResumableMultipartUploader {
                 singleBuffer.fill(0)
             }
         }
+        if (!storage.supportsMultipartUploads) {
+            return storage.putObject(
+                key = key,
+                contentLength = totalEncryptedSize,
+                bodyProvider = { encryptedStream }
+            )
+        }
 
         val partSizes = computePartSizes(totalEncryptedSize)
         val completed = existingCheckpoint?.completedParts?.toMutableMap() ?: mutableMapOf()
