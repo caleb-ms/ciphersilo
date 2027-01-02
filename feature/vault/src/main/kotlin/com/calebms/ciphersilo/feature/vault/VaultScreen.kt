@@ -140,6 +140,10 @@ fun VaultScreen(
     onOpenPhotoViewer: (photos: List<VaultFile>, initialFileId: String) -> Unit = { _, _ -> },
     onOpenVideoPlayer: (file: VaultFile) -> Unit = {},
     onOpenAudioPlayer: (file: VaultFile) -> Unit = {},
+    onOpenPdfViewer: (file: VaultFile) -> Unit = {},
+    onOpenMarkdownViewer: (file: VaultFile) -> Unit = {},
+    onOpenTextViewer: (file: VaultFile) -> Unit = {},
+    onOpenWithExternalApp: (file: VaultFile) -> Unit = { file -> file.localUri?.let(onOpenLocalFile) },
     onShowSnackbar: (String) -> Unit = {},
     onShowUndoSnackbar: (message: String, actionLabel: String, onAction: () -> Unit) -> Unit = { msg, _, _ ->
         onShowSnackbar(msg)
@@ -463,17 +467,14 @@ fun VaultScreen(
         if (uiState.isSelectionMode) {
             controller.toggleSelectFile(file.fileId)
         } else {
-            when (classifyVaultFile(file)) {
-                VaultMediaFilter.PHOTOS -> onOpenPhotoViewer(visiblePhotos, file.fileId)
-                VaultMediaFilter.VIDEOS -> onOpenVideoPlayer(file)
-                VaultMediaFilter.AUDIO -> onOpenAudioPlayer(file)
-                VaultMediaFilter.FILES, VaultMediaFilter.ALL -> {
-                    if (file.localPresenceState == LocalPresenceState.LOCAL_AND_BACKED_UP && file.localUri != null) {
-                        onOpenLocalFile(file.localUri!!)
-                    } else {
-                        infoSheetFile = file
-                    }
-                }
+            when (resolveVaultViewerRoute(file)) {
+                VaultViewerRoute.PHOTO -> onOpenPhotoViewer(visiblePhotos, file.fileId)
+                VaultViewerRoute.VIDEO -> onOpenVideoPlayer(file)
+                VaultViewerRoute.AUDIO -> onOpenAudioPlayer(file)
+                VaultViewerRoute.PDF -> onOpenPdfViewer(file)
+                VaultViewerRoute.MARKDOWN -> onOpenMarkdownViewer(file)
+                VaultViewerRoute.PLAIN_TEXT -> onOpenTextViewer(file)
+                VaultViewerRoute.EXTERNAL -> onOpenWithExternalApp(file)
             }
         }
     }
@@ -742,7 +743,7 @@ fun VaultScreen(
                     onFileLongPress = { controller.toggleSelectFile(it.fileId) },
                     cloudThumbnailSource = cloudThumbnailSource,
                     loadCloudThumbnailsOnMobileData = loadCloudThumbnailsOnMobileData,
-                    onOpenLocalFile = onOpenLocalFile,
+                    onOpenWithExternalApp = onOpenWithExternalApp,
                     onDownloadFile = { file -> triggerDownloadWithMeteredCheck(listOf(file), false) },
                     onMoveFile = { file ->
                         moveTarget = MoveTarget.Files(listOf(file.fileId), file.folderId)
@@ -795,7 +796,7 @@ fun VaultScreen(
                     onFileLongPress = { controller.toggleSelectFile(it.fileId) },
                     cloudThumbnailSource = cloudThumbnailSource,
                     loadCloudThumbnailsOnMobileData = loadCloudThumbnailsOnMobileData,
-                    onOpenLocalFile = onOpenLocalFile,
+                    onOpenWithExternalApp = onOpenWithExternalApp,
                     onDownloadFile = { file -> triggerDownloadWithMeteredCheck(listOf(file), false) },
                     onMoveFile = { file ->
                         moveTarget = MoveTarget.Files(listOf(file.fileId), file.folderId)
@@ -998,7 +999,7 @@ private fun VaultListContent(
     onFileLongPress: (VaultFile) -> Unit,
     cloudThumbnailSource: CloudThumbnailSource?,
     loadCloudThumbnailsOnMobileData: Boolean,
-    onOpenLocalFile: (String) -> Unit,
+    onOpenWithExternalApp: (VaultFile) -> Unit,
     onDownloadFile: (VaultFile) -> Unit,
     onMoveFile: (VaultFile) -> Unit,
     onInfoFile: (VaultFile) -> Unit,
@@ -1038,7 +1039,7 @@ private fun VaultListContent(
                     loadCloudThumbnailsOnMobileData = loadCloudThumbnailsOnMobileData,
                     onClick = { onFileClick(file) },
                     onLongPress = { onFileLongPress(file) },
-                    onOpenLocalFile = onOpenLocalFile,
+                    onOpenWithExternalApp = { onOpenWithExternalApp(file) },
                     onDownloadFile = { onDownloadFile(file) },
                     onMoveFile = { onMoveFile(file) },
                     onInfoFile = { onInfoFile(file) },
@@ -1381,7 +1382,7 @@ private fun VaultListFileCard(
     loadCloudThumbnailsOnMobileData: Boolean,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
-    onOpenLocalFile: (String) -> Unit,
+    onOpenWithExternalApp: () -> Unit,
     onDownloadFile: () -> Unit,
     onMoveFile: () -> Unit,
     onInfoFile: () -> Unit,
@@ -1590,16 +1591,15 @@ private fun VaultListFileCard(
                                 onInfoFile()
                             }
                         )
-                        if (file.shouldShowOpenLocalButton() && file.localUri != null) {
-                            DropdownMenuItem(
-                                text = { Text("Open externally") },
-                                leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null) },
-                                onClick = {
-                                    menuOpen = false
-                                    onOpenLocalFile(file.localUri!!)
-                                }
-                            )
-                        } else if (file.shouldShowDownloadButton()) {
+                        DropdownMenuItem(
+                            text = { Text("Open with…") },
+                            leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onOpenWithExternalApp()
+                            }
+                        )
+                        if (file.shouldShowDownloadButton()) {
                             DropdownMenuItem(
                                 text = { Text("Download") },
                                 leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },

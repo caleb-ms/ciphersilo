@@ -210,14 +210,52 @@ class PreviewMediaCacheManager(
                 "video/webm" -> "webm"
                 "video/3gpp" -> "3gp"
                 "video/x-m4v" -> "m4v"
+                "audio/mpeg" -> "mp3"
+                "audio/mp4", "audio/x-m4a" -> "m4a"
+                "audio/wav", "audio/x-wav" -> "wav"
+                "audio/ogg" -> "ogg"
+                "audio/opus" -> "opus"
+                "audio/flac" -> "flac"
+                "audio/aac" -> "aac"
+                "application/pdf" -> "pdf"
+                "text/markdown", "text/x-markdown" -> "md"
+                "text/plain" -> "txt"
+                "application/json", "text/json" -> "json"
+                "text/csv" -> "csv"
+                "application/xml", "text/xml" -> "xml"
+                "application/x-yaml", "text/yaml" -> "yaml"
+                "text/x-shellscript", "application/x-sh" -> "sh"
+                "text/x-python" -> "py"
+                "text/javascript", "application/javascript" -> "js"
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
+                "application/msword" -> "doc"
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> "pptx"
+                "application/vnd.ms-powerpoint" -> "ppt"
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> "xlsx"
+                "application/vnd.ms-excel" -> "xls"
+                "application/vnd.oasis.opendocument.text" -> "odt"
+                "application/vnd.oasis.opendocument.spreadsheet" -> "ods"
+                "application/vnd.oasis.opendocument.presentation" -> "odp"
+                "application/rtf", "text/rtf" -> "rtf"
+                "application/epub+zip" -> "epub"
+                "application/zip" -> "zip"
                 else -> "bin"
             }
             return ".$fromMime"
         }
 
         private val ALLOWED_EXTENSIONS = setOf(
+            // Images
             "jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "avif", "dng",
-            "mp4", "mkv", "mov", "webm", "3gp", "m4v"
+            // Video
+            "mp4", "mkv", "mov", "webm", "3gp", "m4v",
+            // Audio
+            "mp3", "m4a", "wav", "ogg", "opus", "flac", "aac", "amr", "wma", "weba",
+            // In-app documents (PDF, Markdown, Plain Text)
+            "pdf", "md", "markdown", "txt", "log", "json", "csv", "xml", "yml", "yaml",
+            "ini", "conf", "toml", "sh", "py", "kt", "js", "ts", "rs",
+            // External handoff (Office, e-books, archives)
+            "docx", "doc", "pptx", "ppt", "xlsx", "xls", "odt", "ods", "odp", "rtf", "epub", "zip"
         )
         private const val HEX_CHARS = "0123456789abcdef"
     }
