@@ -23,6 +23,10 @@ import com.calebms.ciphersilo.core.model.StorageProvider
 import com.calebms.ciphersilo.core.model.SyncPreferences
 import com.calebms.ciphersilo.core.model.ThemeMode
 import com.calebms.ciphersilo.core.model.UsageSummary
+import com.calebms.ciphersilo.core.storage.GoogleDriveOAuthHelper
+import com.calebms.ciphersilo.core.storage.GoogleDriveStorageProvider
+import com.calebms.ciphersilo.core.storage.LoopbackOAuthCallbackServer
+import com.calebms.ciphersilo.core.storage.OkHttpGoogleDriveTokenClient
 import com.calebms.ciphersilo.core.storage.OkHttpS3StorageProvider
 import com.calebms.ciphersilo.core.storage.WebDavStorageProvider
 import com.calebms.ciphersilo.core.sync.AndroidMediaStoreFileExporter
@@ -43,6 +47,8 @@ import com.calebms.ciphersilo.core.sync.EncryptedCloudThumbnailManager
 import com.calebms.ciphersilo.core.sync.LocalReconciliationEngine
 import com.calebms.ciphersilo.core.sync.PreviewMediaCacheManager
 import com.calebms.ciphersilo.core.sync.VaultBootstrapper
+import com.calebms.ciphersilo.feature.onboarding.GoogleDriveAuthBridge
+import com.calebms.ciphersilo.feature.onboarding.GoogleDriveAuthResult
 import com.calebms.ciphersilo.feature.onboarding.OnboardingGateway
 import com.calebms.ciphersilo.feature.rules.SettingsGateway
 import com.calebms.ciphersilo.feature.rules.SyncPreferencesGateway
@@ -465,14 +471,16 @@ class AppContainer(context: Context) {
         }
 
         val settingsGateway = object : SettingsGateway {
-            override fun bucketSummary(): String = if (config.preset == ProviderPreset.WEBDAV) {
-                val host = runCatching { java.net.URI(config.endpointUrl).host }
-                    .getOrNull()
-                    ?.takeIf { it.isNotBlank() }
-                    ?: config.endpointUrl
-                if (config.bucketName.isNotBlank()) "$host / ${config.bucketName}" else host
-            } else {
-                "${config.bucketName} • ${config.region}"
+            override fun bucketSummary(): String = when (config.preset) {
+                ProviderPreset.GOOGLE_DRIVE -> "Hidden appDataFolder (drive.appdata)"
+                ProviderPreset.WEBDAV -> {
+                    val host = runCatching { java.net.URI(config.endpointUrl).host }
+                        .getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: config.endpointUrl
+                    if (config.bucketName.isNotBlank()) "$host / ${config.bucketName}" else host
+                }
+                else -> "${config.bucketName} • ${config.region}"
             }
 
             override suspend fun changePassphrase(newPassphrase: CharArray): CipherSiloResult<Unit> =
@@ -499,12 +507,43 @@ class AppContainer(context: Context) {
                 _sessionState.value = SessionState.Locked(config, canUnlockWithBiometric = canBio)
             }
 
+            override suspend fun disconnectBucket() {
+                BackupWorkerRegistry.runner = null
+                BackupWorkerRegistry.onWorkerStopped = null
+                BackupWorkerRegistry.onPauseAction = null
+                BackupWorkerRegistry.onCancelAction = null
+                DownloadWorkerRegistry.runner = null
+                DownloadWorkerRegistry.onWorkerStopped = null
+                DownloadWorkerRegistry.onPauseAction = null
+                DownloadWorkerRegistry.onCancelAction = null
+                workScheduler.cancelImmediateSync()
+                clearAllMediaPreviews()
+                cloudThumbnailSource.clearCache()
+                if (config.preset == ProviderPreset.GOOGLE_DRIVE) {
+                    val tokenClient = OkHttpGoogleDriveTokenClient()
+                    val tokenToRevoke = config.credentials.secretAccessKey
+                        .ifBlank { config.credentials.sessionToken.orEmpty() }
+                    if (tokenToRevoke.isNotBlank()) {
+                        runCatching { tokenClient.revokeToken(tokenToRevoke) }
+                    }
+                }
+                activeMasterKey?.close()
+                activeMasterKey = null
+                pendingMasterKey?.close()
+                pendingMasterKey = null
+                pendingConfig = null
+                secretStore.clearAll()
+                localStore.clearIndexForRebuild()
+                _sessionState.value = SessionState.NeedsOnboarding
+            }
+
             override fun exportRedactedUsageReport(summary: UsageSummary): String =
                 formatRedactedUsageReport(
                     summary = summary,
                     flavor = BuildConfig.DISTRIBUTION_FLAVOR,
                     versionName = BuildConfig.VERSION_NAME,
-                    isWebDav = config.preset == ProviderPreset.WEBDAV
+                    isWebDav = config.preset == ProviderPreset.WEBDAV,
+                    isGoogleDrive = config.preset == ProviderPreset.GOOGLE_DRIVE
                 )
 
             override fun clearThumbnailCache() {
@@ -549,9 +588,78 @@ class AppContainer(context: Context) {
         appVersion = BuildConfig.VERSION_NAME
     )
 
+    fun createGoogleDriveAuthBridge(
+        onOpenBrowserUrl: (String) -> Unit
+    ): GoogleDriveAuthBridge = object : GoogleDriveAuthBridge {
+        override suspend fun signInWithBrowser(clientId: String): CipherSiloResult<GoogleDriveAuthResult> {
+            val pkce = GoogleDriveOAuthHelper.generatePkce()
+            val callbackServer = try {
+                LoopbackOAuthCallbackServer()
+            } catch (t: Throwable) {
+                return CipherSiloResult.Failure(
+                    CipherSiloError.StorageError.IoFailure(
+                        "Unable to start local OAuth callback listener.",
+                        t
+                    )
+                )
+            }
+            return callbackServer.use { server ->
+                val authUrl = GoogleDriveOAuthHelper.buildAuthorizationUrl(
+                    clientId = clientId,
+                    redirectUri = server.redirectUri,
+                    pkce = pkce
+                )
+                onOpenBrowserUrl(authUrl)
+                val codeRes = server.awaitAuthorizationCode(expectedState = pkce.state)
+                val code = when (codeRes) {
+                    is CipherSiloResult.Success -> codeRes.value
+                    is CipherSiloResult.Failure -> return@use codeRes
+                }
+                val tokenClient = OkHttpGoogleDriveTokenClient()
+                when (
+                    val tokens = tokenClient.exchangeAuthorizationCode(
+                        clientId = clientId,
+                        code = code,
+                        codeVerifier = pkce.codeVerifier,
+                        redirectUri = server.redirectUri
+                    )
+                ) {
+                    is CipherSiloResult.Success -> CipherSiloResult.Success(
+                        GoogleDriveAuthResult(
+                            clientId = clientId,
+                            accessToken = tokens.value.accessToken,
+                            refreshToken = tokens.value.refreshToken.orEmpty()
+                        )
+                    )
+                    is CipherSiloResult.Failure -> tokens
+                }
+            }
+        }
+    }
+
     private fun storageProviderFor(config: BucketConfig): StorageProvider =
-        if (config.preset == ProviderPreset.WEBDAV) {
-            WebDavStorageProvider(
+        when (config.preset) {
+            ProviderPreset.GOOGLE_DRIVE -> GoogleDriveStorageProvider(
+                config = config,
+                onTokensUpdated = { newAccess, newRefresh ->
+                    val current = secretStore.loadBucketConfig() ?: config
+                    if (current.preset == ProviderPreset.GOOGLE_DRIVE) {
+                        val updated = current.copy(
+                            credentials = current.credentials.copy(
+                                sessionToken = newAccess,
+                                secretAccessKey = newRefresh ?: current.credentials.secretAccessKey
+                            )
+                        )
+                        secretStore.saveBucketConfig(updated)
+                    }
+                },
+                onUsageEvent = { event ->
+                    appScope.launch {
+                        localStore.appendUsageEvent(event)
+                    }
+                }
+            )
+            ProviderPreset.WEBDAV -> WebDavStorageProvider(
                 config = config,
                 allowInsecureHttp = BuildConfig.DEBUG,
                 onUsageEvent = { event ->
@@ -560,8 +668,7 @@ class AppContainer(context: Context) {
                     }
                 }
             )
-        } else {
-            OkHttpS3StorageProvider(
+            else -> OkHttpS3StorageProvider(
                 config = config,
                 onUsageEvent = { event ->
                     appScope.launch {

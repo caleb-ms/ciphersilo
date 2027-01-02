@@ -122,7 +122,7 @@ data class S3RetryAttempt<out T>(
  */
 suspend fun <T> executeWithS3Retry(
     policy: S3RetryPolicy,
-    sleep: suspend (Long) -> Unit = { delay(it) },
+    sleep: (suspend (Long) -> Unit)? = null,
     randomUnit: () -> Double = { Random.nextDouble() },
     block: suspend (attempt: Int) -> S3RetryAttempt<T>
 ): CipherSiloResult<T> {
@@ -147,7 +147,7 @@ suspend fun <T> executeWithS3Retry(
                     randomUnit = randomUnit()
                 )
                 if (delayMs > 0L) {
-                    sleep(delayMs)
+                    if (sleep != null) sleep(delayMs) else delay(delayMs)
                 }
             }
         }

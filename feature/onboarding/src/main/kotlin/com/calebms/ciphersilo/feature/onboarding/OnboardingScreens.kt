@@ -312,6 +312,7 @@ private fun ProviderLogoBadge(preset: ProviderPreset) {
         ProviderPreset.BACKBLAZE_B2 -> R.drawable.ic_provider_backblaze_b2 to Color(0xFFE21E29).copy(alpha = 0.14f)
         ProviderPreset.GCS -> R.drawable.ic_provider_gcs to Color(0xFF4285F4).copy(alpha = 0.14f)
         ProviderPreset.WEBDAV -> R.drawable.ic_provider_webdav to Color(0xFF0082C9).copy(alpha = 0.14f)
+        ProviderPreset.GOOGLE_DRIVE -> R.drawable.ic_provider_google_drive to Color(0xFF0F9D58).copy(alpha = 0.14f)
         ProviderPreset.CUSTOM_S3 -> R.drawable.ic_provider_custom_s3 to MaterialTheme.colorScheme.primaryContainer
     }
     Box(
@@ -359,7 +360,7 @@ private fun WelcomeStep(
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             WelcomeHighlightRow(Icons.Rounded.Lock, "Encrypted on your device before upload (XChaCha20-Poly1305).")
             WelcomeHighlightRow(Icons.Rounded.Shield, "Zero developer servers, accounts, or telemetry.")
-            WelcomeHighlightRow(Icons.Rounded.Key, "Bring your own storage: R2, B2, AWS S3, GCS, WebDAV, or MinIO.")
+            WelcomeHighlightRow(Icons.Rounded.Key, "Bring your own storage: R2, B2, AWS S3, GCS, Google Drive, WebDAV, or MinIO.")
         }
     }
 
@@ -413,7 +414,7 @@ private fun ChooseProviderStep(
 ) {
     Text("Choose Storage Provider", style = MaterialTheme.typography.headlineMedium)
     Text(
-        "Connect any private S3-compatible bucket or WebDAV server you own.",
+        "Connect any private S3-compatible bucket, Google Drive app data, or WebDAV server you own.",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
@@ -424,6 +425,7 @@ private fun ChooseProviderStep(
             ProviderPreset.BACKBLAZE_B2 -> "Compatible with Backblaze B2 S3 API"
             ProviderPreset.GCS -> "S3 Interoperability (HMAC keys, no GMS)"
             ProviderPreset.WEBDAV -> "Nextcloud, ownCloud, Synology, Hetzner"
+            ProviderPreset.GOOGLE_DRIVE -> "OAuth 2.0 PKCE (hidden appDataFolder, no GMS)"
             ProviderPreset.CUSTOM_S3 -> "Self-hosted MinIO, Ceph, or custom S3"
         }
         TonalCard(
@@ -628,6 +630,7 @@ private fun CredentialsStep(
     var showAdvanced by rememberSaveable(state.selectedPreset) {
         mutableStateOf(state.selectedPreset == ProviderPreset.CUSTOM_S3)
     }
+    val scope = rememberCoroutineScope()
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -953,6 +956,47 @@ private fun CredentialsStep(
             )
         }
 
+        ProviderPreset.GOOGLE_DRIVE -> {
+            var showClientId by rememberSaveable {
+                mutableStateOf(state.googleDriveClientId.isBlank())
+            }
+            TonalCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Hidden app-data vault (drive.appdata)",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Text(
+                        text = "CipherSilo opens your system browser to sign in with Google using OAuth 2.0 PKCE. No Google Play Services or WebView login is used, and CipherSilo can never see your personal Drive files.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            TextButton(onClick = { showClientId = !showClientId }) {
+                Icon(
+                    imageVector = if (showClientId) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(if (showClientId) "Hide Custom OAuth Client ID" else "Custom OAuth Client ID")
+            }
+            if (showClientId) {
+                OutlinedTextField(
+                    value = state.googleDriveClientId,
+                    onValueChange = { controller.updateGoogleDriveClientId(it) },
+                    label = { Text("GOOGLE_DRIVE_CLIENT_ID") },
+                    supportingText = { Text("Desktop OAuth 2.0 Client ID (<id>.apps.googleusercontent.com)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+            }
+        }
+
         ProviderPreset.CUSTOM_S3 -> {
             OutlinedTextField(
                 value = state.endpointUrl,
@@ -995,7 +1039,7 @@ private fun CredentialsStep(
     }
 
     when (state.selectedPreset) {
-        ProviderPreset.WEBDAV -> Unit
+        ProviderPreset.WEBDAV, ProviderPreset.GOOGLE_DRIVE -> Unit
         ProviderPreset.CUSTOM_S3 -> AddressingStyleChips(state, controller)
         else -> {
             TextButton(onClick = { showAdvanced = !showAdvanced }) {
@@ -1032,7 +1076,13 @@ private fun CredentialsStep(
     }
 
     Button(
-        onClick = onTestConnection,
+        onClick = {
+            if (state.selectedPreset == ProviderPreset.GOOGLE_DRIVE) {
+                scope.launch { controller.signInWithGoogleDrive() }
+            } else {
+                onTestConnection()
+            }
+        },
         enabled = !state.isLoading,
         modifier = Modifier.fillMaxWidth().height(50.dp),
         shape = RoundedCornerShape(14.dp)
@@ -1044,7 +1094,9 @@ private fun CredentialsStep(
                 color = MaterialTheme.colorScheme.onPrimary
             )
         } else {
-            Text("Test Connection")
+            Text(
+                if (state.selectedPreset == ProviderPreset.GOOGLE_DRIVE) "Sign in with Google" else "Test Connection"
+            )
         }
     }
     TextButton(onClick = { controller.goBack() }) {

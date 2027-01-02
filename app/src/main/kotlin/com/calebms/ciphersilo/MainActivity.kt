@@ -286,7 +286,14 @@ class MainActivity : FragmentActivity() {
                             OnboardingController(
                                 gateway = container.onboardingGateway,
                                 credentialBridge = AndroidCredentialManagerBridge(this@MainActivity),
-                                allowInsecureWebDavHttp = BuildConfig.DEBUG
+                                allowInsecureWebDavHttp = BuildConfig.DEBUG,
+                                googleDriveAuthBridge = container.createGoogleDriveAuthBridge { url ->
+                                    runOnUiThread {
+                                        suppressNextAutoLock = true
+                                        openExternalUrl(url, showSnackbar)
+                                    }
+                                },
+                                defaultGoogleDriveClientId = BuildConfig.GOOGLE_DRIVE_CLIENT_ID
                             )
                         }
                         Scaffold(
@@ -324,18 +331,22 @@ class MainActivity : FragmentActivity() {
                             snackbarHost = { CipherSiloSnackbarHost(rootSnackbarHost) }
                         ) { innerPadding ->
                             val lockedConfig = current.bucketConfig
-                            val lockedSummary = if (lockedConfig.preset.isWebDav) {
-                                val host = runCatching { java.net.URI(lockedConfig.endpointUrl).host }
-                                    .getOrNull()
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?: "WebDAV"
-                                if (lockedConfig.bucketName.isNotBlank()) {
-                                    "${lockedConfig.preset.displayName} • $host/${lockedConfig.bucketName}"
-                                } else {
-                                    "${lockedConfig.preset.displayName} • $host"
+                            val lockedSummary = when {
+                                lockedConfig.preset.isGoogleDrive ->
+                                    "${lockedConfig.preset.displayName} • Hidden appDataFolder"
+                                lockedConfig.preset.isWebDav -> {
+                                    val host = runCatching { java.net.URI(lockedConfig.endpointUrl).host }
+                                        .getOrNull()
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?: "WebDAV"
+                                    if (lockedConfig.bucketName.isNotBlank()) {
+                                        "${lockedConfig.preset.displayName} • $host/${lockedConfig.bucketName}"
+                                    } else {
+                                        "${lockedConfig.preset.displayName} • $host"
+                                    }
                                 }
-                            } else {
-                                "${lockedConfig.preset.displayName} • ${lockedConfig.bucketName} (${lockedConfig.region})"
+                                else ->
+                                    "${lockedConfig.preset.displayName} • ${lockedConfig.bucketName} (${lockedConfig.region})"
                             }
                             VaultLockedScreen(
                                 bucketSummary = lockedSummary,

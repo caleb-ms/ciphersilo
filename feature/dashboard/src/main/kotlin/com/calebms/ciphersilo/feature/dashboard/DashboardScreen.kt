@@ -149,7 +149,7 @@ fun DashboardScreen(
             UsageMetricsCard(
                 timeframe = timeframe,
                 usage = usage,
-                isWebDav = bucketPreset == ProviderPreset.WEBDAV,
+                bucketPreset = bucketPreset,
                 onSelectTimeframe = { controller.selectTimeframe(it) }
             )
         }
@@ -387,9 +387,11 @@ private fun HeroStatusCard(
 private fun UsageMetricsCard(
     timeframe: UsageTimeframe,
     usage: UsageSummary,
-    isWebDav: Boolean,
+    bucketPreset: ProviderPreset,
     onSelectTimeframe: (UsageTimeframe) -> Unit
 ) {
+    val isWebDav = bucketPreset == ProviderPreset.WEBDAV
+    val isGoogleDrive = bucketPreset == ProviderPreset.GOOGLE_DRIVE
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -443,9 +445,17 @@ private fun UsageMetricsCard(
                 )
                 MetricTile(
                     icon = Icons.Rounded.ArrowUpward,
-                    label = if (isWebDav) "Write Requests" else "Class A Ops",
+                    label = when {
+                        isGoogleDrive -> "Upload / Update"
+                        isWebDav -> "Write Requests"
+                        else -> "Class A Ops"
+                    },
                     value = "${usage.classAOps}",
-                    sublabel = if (isWebDav) "PUT / MKCOL / LIST" else "Writes / Lists",
+                    sublabel = when {
+                        isGoogleDrive -> "UPLOAD / UPDATE"
+                        isWebDav -> "PUT / MKCOL / LIST"
+                        else -> "Writes / Lists"
+                    },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -455,9 +465,17 @@ private fun UsageMetricsCard(
             ) {
                 MetricTile(
                     icon = Icons.Rounded.ArrowDownward,
-                    label = if (isWebDav) "Read Requests" else "Class B Ops",
+                    label = when {
+                        isGoogleDrive -> "Read / List"
+                        isWebDav -> "Read Requests"
+                        else -> "Class B Ops"
+                    },
                     value = "${usage.classBOps}",
-                    sublabel = if (isWebDav) "GET / HEAD" else "Reads / Heads",
+                    sublabel = when {
+                        isGoogleDrive -> "GET / LIST"
+                        isWebDav -> "GET / HEAD"
+                        else -> "Reads / Heads"
+                    },
                     modifier = Modifier.weight(1f)
                 )
                 MetricTile(

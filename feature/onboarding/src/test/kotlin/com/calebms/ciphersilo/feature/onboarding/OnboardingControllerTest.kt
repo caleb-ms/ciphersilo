@@ -449,4 +449,52 @@ class OnboardingControllerTest {
         fullController.probeConnection()
         assertTrue(fullController.state.value.errorMessage!!.contains("full", ignoreCase = true))
     }
+
+    @Test
+    fun googleDriveOAuthFlowValidatesClientIdUsesAppDataScopeAndProbes() = runTest {
+        assertEquals(4, ProviderGuides.forPreset(ProviderPreset.GOOGLE_DRIVE).cards.size)
+
+        val gateway = FakeGateway(
+            probeResult = CipherSiloResult.Success(ConnectionProbeResult(true, existingVaultDetected = false))
+        )
+        var capturedClientId: String? = null
+        val authBridge = object : GoogleDriveAuthBridge {
+            override suspend fun signInWithBrowser(clientId: String): CipherSiloResult<GoogleDriveAuthResult> {
+                capturedClientId = clientId
+                return CipherSiloResult.Success(
+                    GoogleDriveAuthResult(
+                        clientId = clientId,
+                        accessToken = "ya29.test-access",
+                        refreshToken = "1//test-refresh"
+                    )
+                )
+            }
+        }
+        val controller = OnboardingController(
+            gateway = gateway,
+            googleDriveAuthBridge = authBridge,
+            defaultGoogleDriveClientId = ""
+        )
+        controller.selectProvider(ProviderPreset.GOOGLE_DRIVE)
+        controller.proceedToCredentials()
+
+        // Blank client ID fails cleanly before launching browser
+        controller.signInWithGoogleDrive()
+        assertTrue(controller.state.value.errorMessage!!.contains("Client ID", ignoreCase = true))
+        assertEquals(null, capturedClientId)
+
+        // With Client ID, browser sign-in populates tokens and probes appDataFolder
+        controller.updateGoogleDriveClientId("12345.apps.googleusercontent.com")
+        controller.signInWithGoogleDrive()
+        assertEquals("12345.apps.googleusercontent.com", capturedClientId)
+        assertEquals(OnboardingStep.NEW_VAULT_PASSPHRASE, controller.state.value.step)
+
+        val probed = gateway.lastProbedConfig!!
+        assertEquals(ProviderPreset.GOOGLE_DRIVE, probed.preset)
+        assertEquals("appDataFolder", probed.region)
+        assertEquals("12345.apps.googleusercontent.com", probed.credentials.accessKeyId)
+        assertEquals("1//test-refresh", probed.credentials.secretAccessKey)
+        assertEquals("ya29.test-access", probed.credentials.sessionToken)
+        assertEquals("ciphersilo:google-drive", probed.credentialManagerId())
+    }
 }
