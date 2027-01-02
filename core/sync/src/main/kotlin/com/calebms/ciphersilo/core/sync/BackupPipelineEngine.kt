@@ -18,7 +18,9 @@ import com.calebms.ciphersilo.core.model.VaultFile
 import com.calebms.ciphersilo.core.storage.MultipartCheckpoint
 import com.calebms.ciphersilo.core.storage.MultipartCheckpointListener
 import com.calebms.ciphersilo.core.storage.ResumableMultipartUploader
+import com.calebms.ciphersilo.core.storage.isTransientRetryable
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -65,7 +67,13 @@ data class BackupCycleReport(
     val flushedJournalSeq: Long?,
     val createdSnapshotKey: String?,
     val failedCount: Int = 0,
-    val wasPaused: Boolean = false
+    val wasPaused: Boolean = false,
+    val hasTransientFailure: Boolean = false
+)
+
+private data class ScanRulesOutcome(
+    val deduplicatedCount: Int,
+    val pendingRuleCursors: Map<String, Pair<com.calebms.ciphersilo.core.model.BackupRule, Long>>
 )
 
 fun interface PreflightConstraintChecker {
@@ -182,7 +190,8 @@ class BackupPipelineEngine(
         preferences: SyncPreferences,
         onAfterPartCheckpoint: (suspend (partNumber: Int) -> Unit)? = null,
         onProgress: (suspend (UploadProgressUpdate) -> Unit)? = null,
-        ignoreConstraints: Boolean = false
+        ignoreConstraints: Boolean = false,
+        isManualTrigger: Boolean = false
     ): CipherSiloResult<BackupCycleReport> = withContext(Dispatchers.IO) {
         checkPreflightConstraints(preferences, ignoreConstraints)?.let { err ->
             _syncState.update { it.copy(statusMessage = err.message, lastError = err) }
@@ -192,16 +201,23 @@ class BackupPipelineEngine(
             return@withContext CipherSiloResult.Failure(CipherSiloError.SyncError.SyncAlreadyRunning)
         }
 
+        var finishedCleanly = false
         try {
             pauseRequested = false
             _syncState.update { it.copy(isSyncing = true, statusMessage = "Pulling remote changes...", lastError = null) }
             onProgress?.invoke(UploadProgressUpdate(phase = "Pulling remote changes...", indeterminate = true))
 
-            // Re-queue any previously paused upload tasks so Resume Sync continues cleanly.
+            // Re-queue previously paused upload tasks AND retryable failed upload tasks
+            // (all FAILED on manual Sync Now; capped auto-retries on scheduled runs),
+            // preserving saved multipart ETag checkpoints.
             val existingTasks = localStore.observeTransferQueue().first()
             for (task in existingTasks) {
-                if (task.direction == TransferDirection.UPLOAD && task.status == TransferStatus.PAUSED) {
-                    localStore.upsertTransferTask(task.copy(status = TransferStatus.QUEUED))
+                val shouldRequeue = task.direction == TransferDirection.UPLOAD && (
+                    task.status == TransferStatus.PAUSED ||
+                        (task.status == TransferStatus.FAILED && (isManualTrigger || task.retryCount < MAX_AUTO_RETRIES))
+                    )
+                if (shouldRequeue) {
+                    localStore.upsertTransferTask(task.copy(status = TransferStatus.QUEUED, lastError = null))
                 }
             }
 
@@ -210,12 +226,14 @@ class BackupPipelineEngine(
                 is CipherSiloResult.Success -> p.value
                 is CipherSiloResult.Failure -> {
                     _syncState.update { it.copy(isSyncing = false, statusMessage = p.error.message, lastError = p.error) }
+                    finishedCleanly = true
                     return@withContext p
                 }
             }
 
             if (pauseRequested) {
                 _syncState.update { it.copy(isSyncing = false, activeUploads = 0, statusMessage = "Paused") }
+                finishedCleanly = true
                 return@withContext CipherSiloResult.Success(BackupCycleReport(0, 0, 0, null, null, wasPaused = true))
             }
 
@@ -226,12 +244,14 @@ class BackupPipelineEngine(
 
             if (pauseRequested) {
                 _syncState.update { it.copy(isSyncing = false, activeUploads = 0, statusMessage = "Paused") }
+                finishedCleanly = true
                 return@withContext CipherSiloResult.Success(BackupCycleReport(reconciled, 0, 0, null, null, wasPaused = true))
             }
 
             // 3. Incremental scan + streaming BLAKE3 dedup + enqueue new uploads.
             onProgress?.invoke(UploadProgressUpdate(phase = "Scanning folders for new files...", indeterminate = true))
-            val deduplicated = scanAndEnqueueRules(masterKey)
+            val scanOutcome = scanAndEnqueueRules(masterKey, isManualTrigger = isManualTrigger)
+            val deduplicated = scanOutcome.deduplicatedCount
 
             // 4. Resumable streaming upload queue execution.
             val pendingUploads = localStore.getPendingTransfers()
@@ -244,6 +264,9 @@ class BackupPipelineEngine(
             }
 
             var uploadedCount = 0
+            var failedCount = 0
+            var hasTransientFailure = false
+            var lastUploadError: CipherSiloError? = null
             var uploadsSinceFlush = 0
             var lastFlushedSeq: Long? = null
             var pausedMidCycle = false
@@ -302,32 +325,36 @@ class BackupPipelineEngine(
                                             lastError = batchFlush.error
                                         )
                                     }
+                                    finishedCleanly = true
                                     return@withContext batchFlush
                                 }
                             }
                         }
                     }
                     is CipherSiloResult.Failure -> {
-                        _syncState.update {
-                            it.copy(
-                                isSyncing = false,
-                                activeUploads = 0,
-                                statusMessage = uploadRes.error.message,
-                                lastError = uploadRes.error
-                            )
+                        failedCount++
+                        lastUploadError = uploadRes.error
+                        if (isTransientRetryable(uploadRes.error)) {
+                            hasTransientFailure = true
                         }
-                        return@withContext uploadRes
+                        val isFatal = uploadRes.error is CipherSiloError.AuthError ||
+                            uploadRes.error is CipherSiloError.StorageError.BucketNotFound
+                        if (isFatal) {
+                            break
+                        }
                     }
                 }
             }
 
             // 5. Batched journal flush for any remaining mutations (Hard Guardrail #6).
-            val flushedSeq = if (!pausedMidCycle || uploadsSinceFlush > 0) {
+            val shouldFlush = (!pausedMidCycle && failedCount == 0) || uploadedCount > 0 || uploadsSinceFlush > 0
+            val flushedSeq = if (shouldFlush) {
                 _syncState.update { it.copy(statusMessage = "Syncing encrypted index...") }
                 when (val flushed = journalEngine.flushPendingJournal(masterKey)) {
                     is CipherSiloResult.Success -> flushed.value ?: lastFlushedSeq
                     is CipherSiloResult.Failure -> {
                         _syncState.update { it.copy(isSyncing = false, activeUploads = 0, statusMessage = flushed.error.message, lastError = flushed.error) }
+                        finishedCleanly = true
                         return@withContext flushed
                     }
                 }
@@ -344,9 +371,20 @@ class BackupPipelineEngine(
                         lastError = null
                     )
                 }
+                finishedCleanly = true
                 return@withContext CipherSiloResult.Success(
-                    BackupCycleReport(reconciled, deduplicated, uploadedCount, flushedSeq, null, wasPaused = true)
+                    BackupCycleReport(reconciled, deduplicated, uploadedCount, flushedSeq, null, failedCount = failedCount, wasPaused = true, hasTransientFailure = hasTransientFailure)
                 )
+            }
+
+            // Advance rule scan cursors ONLY after scanning AND uploading succeed cleanly.
+            if (failedCount == 0) {
+                for ((_, entry) in scanOutcome.pendingRuleCursors) {
+                    val (rule, maxModSec) = entry
+                    if (maxModSec > (rule.lastScanCursor?.toLongOrNull() ?: 0L)) {
+                        localStore.upsertBackupRule(rule.copy(lastScanCursor = maxModSec.toString()))
+                    }
+                }
             }
 
             // 6. Snapshot compaction if threshold reached.
@@ -355,7 +393,38 @@ class BackupPipelineEngine(
                 is CipherSiloResult.Success -> comp.value
                 is CipherSiloResult.Failure -> {
                     _syncState.update { it.copy(isSyncing = false, activeUploads = 0, statusMessage = comp.error.message, lastError = comp.error) }
+                    finishedCleanly = true
                     return@withContext comp
+                }
+            }
+
+            if (failedCount > 0) {
+                val errMsg = lastUploadError?.message ?: "$failedCount file(s) failed to upload"
+                _syncState.update {
+                    it.copy(
+                        isSyncing = false,
+                        activeUploads = 0,
+                        lastSyncedAtEpochMs = if (uploadedCount > 0) clockEpochMs() else it.lastSyncedAtEpochMs,
+                        pendingJournalOps = 0,
+                        statusMessage = errMsg,
+                        lastError = lastUploadError
+                    )
+                }
+                finishedCleanly = true
+                return@withContext if (uploadedCount == 0 && lastUploadError != null) {
+                    CipherSiloResult.Failure(lastUploadError)
+                } else {
+                    CipherSiloResult.Success(
+                        BackupCycleReport(
+                            reconciledMissingLocal = reconciled,
+                            deduplicatedCount = deduplicated,
+                            uploadedCount = uploadedCount,
+                            flushedJournalSeq = flushedSeq,
+                            createdSnapshotKey = snapshotKey,
+                            failedCount = failedCount,
+                            hasTransientFailure = hasTransientFailure
+                        )
+                    )
                 }
             }
 
@@ -382,6 +451,7 @@ class BackupPipelineEngine(
                 )
             }
 
+            finishedCleanly = true
             CipherSiloResult.Success(
                 BackupCycleReport(
                     reconciledMissingLocal = reconciled,
@@ -393,6 +463,18 @@ class BackupPipelineEngine(
             )
         } finally {
             syncMutex.unlock()
+            if (!finishedCleanly) {
+                _syncState.update {
+                    it.copy(
+                        isSyncing = false,
+                        activeUploads = 0,
+                        statusMessage = if (pauseRequested) "Paused" else "Ready"
+                    )
+                }
+                withContext(NonCancellable) {
+                    runCatching { reconcileStaleRunningTasks(markAsPaused = pauseRequested) }
+                }
+            }
         }
     }
 
@@ -439,17 +521,48 @@ class BackupPipelineEngine(
 
     private suspend fun reconcileDeletedLocalFiles(): Int = reconcileLocalPresence()
 
-    private suspend fun scanAndEnqueueRules(masterKey: MasterKey): Int {
+    private suspend fun scanAndEnqueueRules(
+        masterKey: MasterKey,
+        isManualTrigger: Boolean
+    ): ScanRulesOutcome {
         var deduplicated = 0
-        val existingQueueUris = localStore.getPendingTransfers()
-            .filter { it.direction == TransferDirection.UPLOAD }
+        val allQueue = localStore.observeTransferQueue().first()
+        val existingQueueUris = allQueue
+            .filter {
+                it.direction == TransferDirection.UPLOAD &&
+                    it.status in setOf(
+                        TransferStatus.QUEUED,
+                        TransferStatus.RUNNING,
+                        TransferStatus.PAUSED,
+                        TransferStatus.FAILED
+                    )
+            }
             .map { it.localUri }
             .toMutableSet()
+        val knownLocalByUriAndSize = localStore.getAllFileRecordsIncludingDeleted()
+            .asSequence()
+            .filter {
+                !it.file.isDeleted &&
+                    it.file.localPresenceState == LocalPresenceState.LOCAL_AND_BACKED_UP &&
+                    !it.file.localUri.isNullOrBlank()
+            }
+            .map { it.file.localUri!! to it.file.plainSizeBytes }
+            .toSet()
+
         val mainRootId = localStore.getMainRootFolder()?.folderId ?: VaultBootstrapper.MAIN_ROOT_FOLDER_ID
         val now = clockEpochMs()
+        val pendingRuleCursors = linkedMapOf<String, Pair<com.calebms.ciphersilo.core.model.BackupRule, Long>>()
 
         for (rule in localStore.getBackupRules().filter { it.enabled }) {
-            val candidates = mediaSource.scanRule(rule)
+            // For SAF_TREE, FS_PATH, manual Sync Now, or first scan, do a full local metadata walk
+            // so files copied/moved with historical lastModified timestamps are never missed.
+            // Already-backed-up (localUri, sizeBytes) files are skipped without re-hashing!
+            val needsFullMetadataSweep = isManualTrigger ||
+                rule.lastScanCursor.isNullOrBlank() ||
+                rule.sourceType == com.calebms.ciphersilo.core.model.BackupSourceType.SAF_TREE ||
+                rule.sourceType == com.calebms.ciphersilo.core.model.BackupSourceType.FS_PATH
+            val scanRuleArg = if (needsFullMetadataSweep) rule.copy(lastScanCursor = null) else rule
+            val candidates = runCatching { mediaSource.scanRule(scanRuleArg) }.getOrDefault(emptyList())
             var maxModSec = rule.lastScanCursor?.toLongOrNull() ?: 0L
 
             for (candidate in candidates) {
@@ -457,8 +570,11 @@ class BackupPipelineEngine(
                     maxModSec = candidate.dateModifiedEpochSec
                 }
                 if (candidate.localUri in existingQueueUris) continue
+                if ((candidate.localUri to candidate.sizeBytes) in knownLocalByUriAndSize) continue
 
-                val hashHex = computeStreamingBlake3Hex { mediaSource.openInputStream(candidate.localUri) }
+                val hashHex = runCatching {
+                    computeStreamingBlake3Hex { mediaSource.openInputStream(candidate.localUri) }
+                }.getOrNull() ?: continue
                 val existing = localStore.findActiveFileByContentHash(hashHex)
                 if (existing != null) {
                     // Already backed up — mark local presence without re-uploading!
@@ -519,10 +635,10 @@ class BackupPipelineEngine(
             }
 
             if (maxModSec > (rule.lastScanCursor?.toLongOrNull() ?: 0L)) {
-                localStore.upsertBackupRule(rule.copy(lastScanCursor = maxModSec.toString()))
+                pendingRuleCursors[rule.ruleId] = rule to maxModSec
             }
         }
-        return deduplicated
+        return ScanRulesOutcome(deduplicated, pendingRuleCursors)
     }
 
     /**
@@ -947,5 +1063,6 @@ class BackupPipelineEngine(
 
     companion object {
         const val DEFAULT_JOURNAL_FLUSH_BATCH_SIZE = 20
+        const val MAX_AUTO_RETRIES = 5
     }
 }

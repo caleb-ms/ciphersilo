@@ -32,11 +32,23 @@ class RulesController(
     val message: StateFlow<String?> = _message.asStateFlow()
 
     suspend fun toggleRuleEnabled(rule: BackupRule, enabled: Boolean) {
-        repository.upsertBackupRule(rule.copy(enabled = enabled))
+        val resetCursor = enabled && !rule.enabled
+        repository.upsertBackupRule(
+            rule.copy(
+                enabled = enabled,
+                lastScanCursor = if (resetCursor) null else rule.lastScanCursor
+            )
+        )
     }
 
     suspend fun toggleIncludeVideos(rule: BackupRule, includeVideos: Boolean) {
-        repository.upsertBackupRule(rule.copy(includeVideos = includeVideos))
+        val resetCursor = includeVideos && !rule.includeVideos
+        repository.upsertBackupRule(
+            rule.copy(
+                includeVideos = includeVideos,
+                lastScanCursor = if (resetCursor) null else rule.lastScanCursor
+            )
+        )
     }
 
     suspend fun remapTargetFolder(rule: BackupRule, targetFolderId: String, targetFolderName: String? = null) {

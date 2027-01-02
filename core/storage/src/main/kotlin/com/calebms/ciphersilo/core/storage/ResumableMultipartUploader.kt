@@ -40,11 +40,25 @@ class ResumableMultipartUploader {
         listener: MultipartCheckpointListener? = null
     ): CipherSiloResult<ObjectMetadata> {
         if (CryptoConstants.shouldUseSinglePut(totalEncryptedSize)) {
-            return storage.putObject(
-                key = key,
-                contentLength = totalEncryptedSize,
-                bodyProvider = { encryptedStream }
-            )
+            val singleSize = totalEncryptedSize.toInt()
+            val singleBuffer = ByteArray(singleSize)
+            return try {
+                val readCount = readFully(encryptedStream, singleBuffer, singleSize)
+                if (readCount.toLong() != totalEncryptedSize) {
+                    return CipherSiloResult.Failure(
+                        CipherSiloError.StorageError.IoFailure(
+                            "Encrypted stream ended early for single PUT (expected $totalEncryptedSize, got $readCount)"
+                        )
+                    )
+                }
+                storage.putObject(
+                    key = key,
+                    contentLength = totalEncryptedSize,
+                    bodyProvider = { ByteArrayInputStream(singleBuffer, 0, readCount) }
+                )
+            } finally {
+                singleBuffer.fill(0)
+            }
         }
 
         val partSizes = computePartSizes(totalEncryptedSize)

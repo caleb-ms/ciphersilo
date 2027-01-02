@@ -26,7 +26,10 @@ import com.calebms.ciphersilo.core.model.VaultFile
 import com.calebms.ciphersilo.core.model.VaultFolder
 import com.calebms.ciphersilo.core.model.VaultRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.isActive
@@ -67,8 +70,17 @@ class DefaultVaultRepository(
     private val onDownloadQueueChanged: () -> Unit = {},
     private val clockEpochMs: () -> Long = System::currentTimeMillis,
     private val onPauseSyncRequested: () -> Unit = {},
-    private val runManualBackupCycle: (suspend (suspend (suspend (UploadProgressUpdate) -> Unit) -> CipherSiloResult<BackupCycleReport>) -> CipherSiloResult<BackupCycleReport>)? = null
+    private val runManualBackupCycle: (suspend (suspend (suspend (UploadProgressUpdate) -> Unit) -> CipherSiloResult<BackupCycleReport>) -> CipherSiloResult<BackupCycleReport>)? = null,
+    private val manualSyncScope: CoroutineScope? = null
 ) : VaultRepository {
+
+    @Volatile
+    private var activeManualSyncDeferred: Deferred<CipherSiloResult<Unit>>? = null
+
+    fun cancelActiveManualSync() {
+        activeManualSyncDeferred?.cancel()
+        activeManualSyncDeferred = null
+    }
 
     private val journalEngine = JournalSyncEngine(
         storage = storage,
@@ -653,26 +665,49 @@ class DefaultVaultRepository(
         backupPipeline.checkPreflightConstraints(prefs, ignoreConstraints)?.let { err ->
             return CipherSiloResult.Failure(err)
         }
-        val result = if (runManualBackupCycle != null) {
-            runManualBackupCycle { onProgress ->
+        val executeCycle: suspend () -> CipherSiloResult<Unit> = {
+            val result = if (runManualBackupCycle != null) {
+                runManualBackupCycle { onProgress ->
+                    backupPipeline.runBackupCycle(
+                        masterKey = mk,
+                        preferences = prefs,
+                        onProgress = onProgress,
+                        ignoreConstraints = ignoreConstraints,
+                        isManualTrigger = true
+                    )
+                }
+            } else {
                 backupPipeline.runBackupCycle(
                     masterKey = mk,
                     preferences = prefs,
-                    onProgress = onProgress,
-                    ignoreConstraints = ignoreConstraints
+                    ignoreConstraints = ignoreConstraints,
+                    isManualTrigger = true
                 )
             }
-        } else {
-            backupPipeline.runBackupCycle(
-                masterKey = mk,
-                preferences = prefs,
-                ignoreConstraints = ignoreConstraints
-            )
+            when (result) {
+                is CipherSiloResult.Success -> CipherSiloResult.Success(Unit)
+                is CipherSiloResult.Failure -> result
+            }
         }
-        return when (result) {
-            is CipherSiloResult.Success -> CipherSiloResult.Success(Unit)
-            is CipherSiloResult.Failure -> result
+        val scope = manualSyncScope ?: return executeCycle()
+        val deferred = synchronized(this) {
+            val existing = activeManualSyncDeferred
+            if (existing != null && existing.isActive) {
+                existing
+            } else {
+                scope.async {
+                    try {
+                        executeCycle()
+                    } finally {
+                        synchronized(this@DefaultVaultRepository) {
+                            activeManualSyncDeferred = null
+                        }
+                    }
+                }.also { activeManualSyncDeferred = it }
+            }
         }
+        // If caller (tab composition) is cancelled, only await() cancels; app-scoped sync keeps running!
+        return deferred.await()
     }
 
     override suspend fun refreshConnectedDevices(): CipherSiloResult<Unit> = withContext(Dispatchers.IO) {

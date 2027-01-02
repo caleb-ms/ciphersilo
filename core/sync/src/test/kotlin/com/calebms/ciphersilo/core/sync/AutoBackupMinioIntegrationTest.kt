@@ -223,8 +223,8 @@ class AutoBackupMinioIntegrationTest {
             now += 1_000L
             val report5 = (engine2.runBackupCycle(mk, SyncPreferences()) as CipherSiloResult.Success).value
             assertEquals(0, report5.uploadedCount)
-            // Inclusive >= cursor re-checks p3.jpg (202) plus the 3 new duplicate URIs (210-212) -> all 4 deduplicated.
-            assertEquals(4, report5.deduplicatedCount)
+            // Known (localUri, sizeBytes) p3.jpg is skipped without re-hashing; the 3 new duplicate URIs (210-212) are deduplicated.
+            assertEquals(3, report5.deduplicatedCount)
 
             // 5. Usage ledger matches uploaded bytes and file totals.
             for (ev in usageBuffer) localStore.appendUsageEvent(ev)

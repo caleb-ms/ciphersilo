@@ -293,22 +293,23 @@ class AppContainer(context: Context) {
         activeMasterKey?.let { secretStore.saveCachedMasterKey(it) }
     }
 
+    @Volatile
+    private var activeBackupPipeline: BackupPipelineEngine? = null
+
     fun lockForBiometricResume() {
         val unlocked = _sessionState.value as? SessionState.Unlocked ?: return
         if (!prefsFlow.value.biometricLockEnabled) return
-        BackupWorkerRegistry.runner = null
-        BackupWorkerRegistry.onWorkerStopped = null
-        BackupWorkerRegistry.onPauseAction = null
-        BackupWorkerRegistry.onCancelAction = null
+        // Keep the UI strictly locked behind BiometricPrompt, while leaving the durable
+        // BackupWorkerRegistry.runner & any scheduled/in-flight sync alive (Option A).
         DownloadWorkerRegistry.runner = null
         DownloadWorkerRegistry.onWorkerStopped = null
         DownloadWorkerRegistry.onPauseAction = null
         DownloadWorkerRegistry.onCancelAction = null
-        workScheduler.cancelImmediateSync()
         clearAllMediaPreviews()
         activeMasterKey?.let { secretStore.saveCachedMasterKey(it) }
         activeMasterKey?.close()
         activeMasterKey = null
+        activeBackupPipeline = null
         val canBio = secretStore.loadCachedMasterKey() != null
         _sessionState.value = SessionState.Locked(
             bucketConfig = unlocked.bucketConfig,
@@ -352,6 +353,7 @@ class AppContainer(context: Context) {
             constraintChecker = AndroidSyncConstraintChecker(appContext),
             thumbnailGenerator = thumbnailGenerator
         )
+        activeBackupPipeline = backupPipeline
         val reconciliationEngine = LocalReconciliationEngine(
             localStore = localStore,
             mediaSource = mediaScanner,
@@ -381,7 +383,8 @@ class AppContainer(context: Context) {
             onPauseSyncRequested = { workScheduler.cancelImmediateSync() },
             runManualBackupCycle = { runner ->
                 CipherSiloNotificationHelper.runBackupWithNotifications(appContext, runner)
-            }
+            },
+            manualSyncScope = appScope
         )
         val cloudThumbnailSource = EncryptedCloudThumbnailManager(
             cacheDir = thumbCacheDir,
@@ -444,26 +447,18 @@ class AppContainer(context: Context) {
         DownloadWorkerRegistry.onCancelAction = {
             downloadPipeline.cancelAllDownloads()
         }
-        BackupWorkerRegistry.runner = { onProgress ->
-            val mk = activeMasterKey
-            if (mk == null) {
-                CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
-            } else {
-                backupPipeline.runBackupCycle(
-                    masterKey = mk,
-                    preferences = secretStore.loadSyncPreferences(),
-                    onProgress = onProgress
-                )
-            }
-        }
-
         val prefsGateway = object : SyncPreferencesGateway {
             override fun observePreferences(): Flow<SyncPreferences> = prefsFlow.asStateFlow()
 
             override suspend fun updatePreferences(prefs: SyncPreferences) {
+                val previous = prefsFlow.value
                 secretStore.saveSyncPreferences(prefs)
                 prefsFlow.value = prefs
-                workScheduler.applySchedule(prefs)
+                val scheduleChanged =
+                    previous.periodicIntervalMinutes != prefs.periodicIntervalMinutes ||
+                        previous.networkConstraint != prefs.networkConstraint ||
+                        previous.requireCharging != prefs.requireCharging
+                workScheduler.applySchedule(prefs, replaceExisting = scheduleChanged)
             }
         }
 
@@ -475,10 +470,7 @@ class AppContainer(context: Context) {
                 repository.rotatePassphrase(newPassphrase)
 
             override suspend fun lockVaultNow() {
-                BackupWorkerRegistry.runner = null
-                BackupWorkerRegistry.onWorkerStopped = null
-                BackupWorkerRegistry.onPauseAction = null
-                BackupWorkerRegistry.onCancelAction = null
+                repository.cancelActiveManualSync()
                 DownloadWorkerRegistry.runner = null
                 DownloadWorkerRegistry.onWorkerStopped = null
                 DownloadWorkerRegistry.onPauseAction = null
@@ -493,6 +485,7 @@ class AppContainer(context: Context) {
                 }
                 activeMasterKey?.close()
                 activeMasterKey = null
+                activeBackupPipeline = null
                 val canBio = bioEnabled && secretStore.loadCachedMasterKey() != null
                 _sessionState.value = SessionState.Locked(config, canUnlockWithBiometric = canBio)
             }
@@ -603,6 +596,46 @@ class AppContainer(context: Context) {
     init {
         BackupWorkerRegistry.onBackgroundCheckStarted = { epochMs ->
             _lastBackgroundCheckAtEpochMs.value = epochMs
+        }
+        // Durable background runner (Option A): uses the active unlocked session if present,
+        // or ephemerally unwraps the Keystore-cached MasterKey strictly for the background
+        // backup cycle and immediately zeros it in `use {}` while keeping the UI locked.
+        BackupWorkerRegistry.runner = { onProgress ->
+            val liveMk = activeMasterKey
+            val livePipeline = activeBackupPipeline
+            if (liveMk != null && livePipeline != null) {
+                livePipeline.runBackupCycle(
+                    masterKey = liveMk,
+                    preferences = secretStore.loadSyncPreferences(),
+                    onProgress = onProgress
+                )
+            } else {
+                val config = secretStore.loadBucketConfig()
+                val ephemeralMk = secretStore.loadCachedMasterKey()
+                if (config == null || ephemeralMk == null) {
+                    ephemeralMk?.close()
+                    CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
+                } else {
+                    ephemeralMk.use { mk ->
+                        val bgPipeline = BackupPipelineEngine(
+                            storage = storageProviderFor(config),
+                            crypto = crypto,
+                            localStore = localStore,
+                            mediaSource = mediaScanner,
+                            localDeviceId = secretStore.getOrCreateDeviceId(),
+                            deviceFriendlyName = deviceFriendlyName(),
+                            appVersion = BuildConfig.VERSION_NAME,
+                            constraintChecker = AndroidSyncConstraintChecker(appContext),
+                            thumbnailGenerator = thumbnailGenerator
+                        )
+                        bgPipeline.runBackupCycle(
+                            masterKey = mk,
+                            preferences = secretStore.loadSyncPreferences(),
+                            onProgress = onProgress
+                        )
+                    }
+                }
+            }
         }
         getActiveReconciliationSafTreeUris()
     }

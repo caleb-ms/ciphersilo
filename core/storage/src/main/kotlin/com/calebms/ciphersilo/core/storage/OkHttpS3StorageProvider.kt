@@ -13,7 +13,9 @@ import com.calebms.ciphersilo.core.model.OperationClass
 import com.calebms.ciphersilo.core.model.StorageOpType
 import com.calebms.ciphersilo.core.model.StorageProvider
 import com.calebms.ciphersilo.core.model.UsageLedgerEvent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -25,10 +27,13 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.Response
 import okio.BufferedSink
+import java.io.EOFException
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.net.ConnectException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
@@ -53,7 +58,9 @@ class OkHttpS3StorageProvider(
     baseHttpClient: OkHttpClient? = null,
     private val onUsageEvent: (UsageLedgerEvent) -> Unit = {},
     private val clock: () -> Instant = Instant::now,
-    private val sourceTag: String = "storage"
+    private val sourceTag: String = "storage",
+    private val retryPolicy: S3RetryPolicy = S3RetryPolicy(),
+    private val sleepFn: suspend (Long) -> Unit = { delay(it) }
 ) : StorageProvider {
 
     private val client: OkHttpClient = (baseHttpClient ?: defaultOkHttpClient())
@@ -85,21 +92,25 @@ class OkHttpS3StorageProvider(
 
     override suspend fun headObject(key: String): CipherSiloResult<ObjectMetadata?> =
         withContext(Dispatchers.IO) {
-            val request = buildSignedRequest(
-                method = "HEAD",
-                key = key,
-                queryParams = emptyList(),
-                extraHeadersToSign = emptyMap(),
-                payloadHashHex = AwsSigV4Signer.EMPTY_PAYLOAD_SHA256,
-                body = null,
-                meta = S3RequestMeta(StorageOpType.HEAD_OBJECT, OperationClass.CLASS_B, sourceTag)
-            )
-            executeRequest(request, key) { response ->
+            executeRequestWithRetry(
+                requestBuilder = {
+                    buildSignedRequest(
+                        method = "HEAD",
+                        key = key,
+                        queryParams = emptyList(),
+                        extraHeadersToSign = emptyMap(),
+                        payloadHashHex = AwsSigV4Signer.EMPTY_PAYLOAD_SHA256,
+                        body = null,
+                        meta = S3RequestMeta(StorageOpType.HEAD_OBJECT, OperationClass.CLASS_B, sourceTag)
+                    )
+                },
+                key = key
+            ) { response ->
                 if (response.code == 404) {
-                    return@executeRequest CipherSiloResult.Success(null)
+                    return@executeRequestWithRetry CipherSiloResult.Success(null)
                 }
                 if (!response.isSuccessful) {
-                    return@executeRequest mapHttpError(response, key)
+                    return@executeRequestWithRetry mapHttpError(response, key)
                 }
                 CipherSiloResult.Success(
                     ObjectMetadata(
@@ -128,18 +139,22 @@ class OkHttpS3StorageProvider(
             params.add("continuation-token" to continuationToken)
         }
 
-        val request = buildSignedRequest(
-            method = "GET",
-            key = null,
-            queryParams = params,
-            extraHeadersToSign = emptyMap(),
-            payloadHashHex = AwsSigV4Signer.EMPTY_PAYLOAD_SHA256,
-            body = null,
-            meta = S3RequestMeta(StorageOpType.LIST_OBJECTS_V2, OperationClass.CLASS_A, sourceTag)
-        )
-        executeRequest(request, key = null) { response ->
+        executeRequestWithRetry(
+            requestBuilder = {
+                buildSignedRequest(
+                    method = "GET",
+                    key = null,
+                    queryParams = params,
+                    extraHeadersToSign = emptyMap(),
+                    payloadHashHex = AwsSigV4Signer.EMPTY_PAYLOAD_SHA256,
+                    body = null,
+                    meta = S3RequestMeta(StorageOpType.LIST_OBJECTS_V2, OperationClass.CLASS_A, sourceTag)
+                )
+            },
+            key = null
+        ) { response ->
             if (!response.isSuccessful) {
-                return@executeRequest mapHttpError(response, null)
+                return@executeRequestWithRetry mapHttpError(response, null)
             }
             val xml = response.body?.string().orEmpty()
             CipherSiloResult.Success(S3XmlParser.parseListObjectsV2(xml))
@@ -165,53 +180,66 @@ class OkHttpS3StorageProvider(
         } else {
             emptyMap()
         }
-        val request = buildSignedRequest(
-            method = "GET",
-            key = key,
-            queryParams = emptyList(),
-            extraHeadersToSign = emptyMap(),
-            unsignedHeaders = unsignedHeaders,
-            payloadHashHex = AwsSigV4Signer.EMPTY_PAYLOAD_SHA256,
-            body = null,
-            meta = S3RequestMeta(opType, OperationClass.CLASS_B, sourceTag)
-        )
-        try {
-            val response = client.newCall(request).awaitCancellable()
-            if (range != null && response.code != 206) {
-                response.use { resp ->
-                    if (resp.code == 200 || resp.code == 416) {
-                        return@withContext CipherSiloResult.Failure(
-                            CipherSiloError.NetworkError.HttpFailure(
-                                statusCode = resp.code,
-                                providerCode = "RangeNotSupported",
-                                message = "Server rejected byte-range streaming (HTTP ${resp.code})"
+        executeWithS3Retry(policy = retryPolicy, sleep = sleepFn) {
+            val request = buildSignedRequest(
+                method = "GET",
+                key = key,
+                queryParams = emptyList(),
+                extraHeadersToSign = emptyMap(),
+                unsignedHeaders = unsignedHeaders,
+                payloadHashHex = AwsSigV4Signer.EMPTY_PAYLOAD_SHA256,
+                body = null,
+                meta = S3RequestMeta(opType, OperationClass.CLASS_B, sourceTag)
+            )
+            try {
+                val response = client.newCall(request).awaitCancellable()
+                if (range != null && response.code != 206) {
+                    val retryAfter = parseRetryAfterMs(response.header("Retry-After"))
+                    response.use { resp ->
+                        if (resp.code == 200 || resp.code == 416) {
+                            return@executeWithS3Retry S3RetryAttempt(
+                                CipherSiloResult.Failure(
+                                    CipherSiloError.NetworkError.HttpFailure(
+                                        statusCode = resp.code,
+                                        providerCode = "RangeNotSupported",
+                                        message = "Server rejected byte-range streaming (HTTP ${resp.code})"
+                                    )
+                                ),
+                                retryAfterMs = retryAfter
                             )
+                        }
+                        return@executeWithS3Retry S3RetryAttempt(mapHttpError(resp, key), retryAfterMs = retryAfter)
+                    }
+                }
+                if (!response.isSuccessful) {
+                    val retryAfter = parseRetryAfterMs(response.header("Retry-After"))
+                    return@executeWithS3Retry response.use {
+                        S3RetryAttempt(mapHttpError(it, key), retryAfterMs = retryAfter)
+                    }
+                }
+                val body = response.body ?: run {
+                    response.close()
+                    return@executeWithS3Retry S3RetryAttempt(
+                        CipherSiloResult.Failure(
+                            CipherSiloError.StorageError.IoFailure("Empty response body for GET")
                         )
-                    }
-                    return@withContext mapHttpError(resp, key)
+                    )
                 }
-            }
-            if (!response.isSuccessful) {
-                response.use { return@withContext mapHttpError(it, key) }
-            }
-            val body = response.body ?: run {
-                response.close()
-                return@withContext CipherSiloResult.Failure(
-                    CipherSiloError.StorageError.IoFailure("Empty response body for GET")
-                )
-            }
-            val stream = object : FilterInputStream(body.byteStream()) {
-                override fun close() {
-                    try {
-                        super.close()
-                    } finally {
-                        response.close()
+                val stream = object : FilterInputStream(body.byteStream()) {
+                    override fun close() {
+                        try {
+                            super.close()
+                        } finally {
+                            response.close()
+                        }
                     }
                 }
+                S3RetryAttempt(CipherSiloResult.Success(stream))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (io: IOException) {
+                S3RetryAttempt(CipherSiloResult.Failure(mapIoException(io)))
             }
-            CipherSiloResult.Success(stream)
-        } catch (io: IOException) {
-            CipherSiloResult.Failure(mapIoException(io))
         }
     }
 
@@ -223,19 +251,23 @@ class OkHttpS3StorageProvider(
     ): CipherSiloResult<ObjectMetadata> = withContext(Dispatchers.IO) {
         require(contentLength >= 0L) { "contentLength must be >= 0" }
         val mediaType = contentType.toMediaType()
-        val requestBody = streamingRequestBody(mediaType, contentLength, bodyProvider)
-        val request = buildSignedRequest(
-            method = "PUT",
-            key = key,
-            queryParams = emptyList(),
-            extraHeadersToSign = mapOf("content-type" to contentType),
-            payloadHashHex = AwsSigV4Signer.UNSIGNED_PAYLOAD,
-            body = requestBody,
-            meta = S3RequestMeta(StorageOpType.PUT_OBJECT, OperationClass.CLASS_A, sourceTag)
-        )
-        executeRequest(request, key) { response ->
+        executeRequestWithRetry(
+            requestBuilder = {
+                val requestBody = streamingRequestBody(mediaType, contentLength, bodyProvider)
+                buildSignedRequest(
+                    method = "PUT",
+                    key = key,
+                    queryParams = emptyList(),
+                    extraHeadersToSign = mapOf("content-type" to contentType),
+                    payloadHashHex = AwsSigV4Signer.UNSIGNED_PAYLOAD,
+                    body = requestBody,
+                    meta = S3RequestMeta(StorageOpType.PUT_OBJECT, OperationClass.CLASS_A, sourceTag)
+                )
+            },
+            key = key
+        ) { response ->
             if (!response.isSuccessful) {
-                return@executeRequest mapHttpError(response, key)
+                return@executeRequestWithRetry mapHttpError(response, key)
             }
             CipherSiloResult.Success(
                 ObjectMetadata(
@@ -251,19 +283,23 @@ class OkHttpS3StorageProvider(
         key: String,
         contentType: String
     ): CipherSiloResult<String> = withContext(Dispatchers.IO) {
-        val emptyBody = emptyRequestBody(contentType.toMediaType())
-        val request = buildSignedRequest(
-            method = "POST",
-            key = key,
-            queryParams = listOf("uploads" to ""),
-            extraHeadersToSign = mapOf("content-type" to contentType),
-            payloadHashHex = AwsSigV4Signer.EMPTY_PAYLOAD_SHA256,
-            body = emptyBody,
-            meta = S3RequestMeta(StorageOpType.INIT_MULTIPART, OperationClass.CLASS_A, sourceTag)
-        )
-        executeRequest(request, key) { response ->
+        val mediaType = contentType.toMediaType()
+        executeRequestWithRetry(
+            requestBuilder = {
+                buildSignedRequest(
+                    method = "POST",
+                    key = key,
+                    queryParams = listOf("uploads" to ""),
+                    extraHeadersToSign = mapOf("content-type" to contentType),
+                    payloadHashHex = AwsSigV4Signer.EMPTY_PAYLOAD_SHA256,
+                    body = emptyRequestBody(mediaType),
+                    meta = S3RequestMeta(StorageOpType.INIT_MULTIPART, OperationClass.CLASS_A, sourceTag)
+                )
+            },
+            key = key
+        ) { response ->
             if (!response.isSuccessful) {
-                return@executeRequest mapHttpError(response, key)
+                return@executeRequestWithRetry mapHttpError(response, key)
             }
             val xml = response.body?.string().orEmpty()
             CipherSiloResult.Success(S3XmlParser.parseInitiateMultipartUpload(xml))
@@ -279,25 +315,29 @@ class OkHttpS3StorageProvider(
     ): CipherSiloResult<CompletedPart> = withContext(Dispatchers.IO) {
         require(partNumber in 1..10_000) { "partNumber must be in 1..10000" }
         require(contentLength >= 0L) { "contentLength must be >= 0" }
-        val requestBody = streamingRequestBody(OCTET_STREAM, contentLength, bodyProvider)
-        val request = buildSignedRequest(
-            method = "PUT",
-            key = key,
-            queryParams = listOf(
-                "partNumber" to partNumber.toString(),
-                "uploadId" to uploadId
-            ),
-            extraHeadersToSign = emptyMap(),
-            payloadHashHex = AwsSigV4Signer.UNSIGNED_PAYLOAD,
-            body = requestBody,
-            meta = S3RequestMeta(StorageOpType.UPLOAD_PART, OperationClass.CLASS_A, sourceTag)
-        )
-        executeRequest(request, key) { response ->
+        executeRequestWithRetry(
+            requestBuilder = {
+                val requestBody = streamingRequestBody(OCTET_STREAM, contentLength, bodyProvider)
+                buildSignedRequest(
+                    method = "PUT",
+                    key = key,
+                    queryParams = listOf(
+                        "partNumber" to partNumber.toString(),
+                        "uploadId" to uploadId
+                    ),
+                    extraHeadersToSign = emptyMap(),
+                    payloadHashHex = AwsSigV4Signer.UNSIGNED_PAYLOAD,
+                    body = requestBody,
+                    meta = S3RequestMeta(StorageOpType.UPLOAD_PART, OperationClass.CLASS_A, sourceTag)
+                )
+            },
+            key = key
+        ) { response ->
             if (!response.isSuccessful) {
-                return@executeRequest mapHttpError(response, key)
+                return@executeRequestWithRetry mapHttpError(response, key)
             }
             val etag = response.header("ETag")?.trim('"')
-                ?: return@executeRequest CipherSiloResult.Failure(
+                ?: return@executeRequestWithRetry CipherSiloResult.Failure(
                     CipherSiloError.StorageError.IoFailure("Missing ETag header in UploadPart response")
                 )
             CipherSiloResult.Success(CompletedPart(partNumber = partNumber, etag = etag))
@@ -311,25 +351,28 @@ class OkHttpS3StorageProvider(
     ): CipherSiloResult<ObjectMetadata> = withContext(Dispatchers.IO) {
         val xmlBytes = S3XmlParser.buildCompleteMultipartUploadXml(parts)
         val payloadHash = AwsSigV4Signer.sha256Hex(xmlBytes)
-        val body = byteArrayRequestBody(APPLICATION_XML, xmlBytes)
-        val request = buildSignedRequest(
-            method = "POST",
-            key = key,
-            queryParams = listOf("uploadId" to uploadId),
-            extraHeadersToSign = mapOf("content-type" to APPLICATION_XML_VALUE),
-            payloadHashHex = payloadHash,
-            body = body,
-            meta = S3RequestMeta(StorageOpType.COMPLETE_MULTIPART, OperationClass.CLASS_A, sourceTag)
-        )
-        executeRequest(request, key) { response ->
+        executeRequestWithRetry(
+            requestBuilder = {
+                buildSignedRequest(
+                    method = "POST",
+                    key = key,
+                    queryParams = listOf("uploadId" to uploadId),
+                    extraHeadersToSign = mapOf("content-type" to APPLICATION_XML_VALUE),
+                    payloadHashHex = payloadHash,
+                    body = byteArrayRequestBody(APPLICATION_XML, xmlBytes),
+                    meta = S3RequestMeta(StorageOpType.COMPLETE_MULTIPART, OperationClass.CLASS_A, sourceTag)
+                )
+            },
+            key = key
+        ) { response ->
             if (!response.isSuccessful) {
-                return@executeRequest mapHttpError(response, key)
+                return@executeRequestWithRetry mapHttpError(response, key)
             }
             val responseXml = response.body?.string().orEmpty()
             // S3 can return HTTP 200 with an embedded <Error> body on CompleteMultipartUpload.
             if (responseXml.contains("<Error>")) {
                 val (code, message) = S3XmlParser.parseError(responseXml)
-                return@executeRequest CipherSiloResult.Failure(
+                return@executeRequestWithRetry CipherSiloResult.Failure(
                     CipherSiloError.NetworkError.HttpFailure(
                         statusCode = 200,
                         providerCode = code,
@@ -353,18 +396,22 @@ class OkHttpS3StorageProvider(
         key: String,
         uploadId: String
     ): CipherSiloResult<Unit> = withContext(Dispatchers.IO) {
-        val request = buildSignedRequest(
-            method = "DELETE",
-            key = key,
-            queryParams = listOf("uploadId" to uploadId),
-            extraHeadersToSign = emptyMap(),
-            payloadHashHex = AwsSigV4Signer.EMPTY_PAYLOAD_SHA256,
-            body = null,
-            meta = S3RequestMeta(StorageOpType.ABORT_MULTIPART, OperationClass.FREE, sourceTag)
-        )
-        executeRequest(request, key) { response ->
+        executeRequestWithRetry(
+            requestBuilder = {
+                buildSignedRequest(
+                    method = "DELETE",
+                    key = key,
+                    queryParams = listOf("uploadId" to uploadId),
+                    extraHeadersToSign = emptyMap(),
+                    payloadHashHex = AwsSigV4Signer.EMPTY_PAYLOAD_SHA256,
+                    body = null,
+                    meta = S3RequestMeta(StorageOpType.ABORT_MULTIPART, OperationClass.FREE, sourceTag)
+                )
+            },
+            key = key
+        ) { response ->
             if (!response.isSuccessful && response.code != 404) {
-                return@executeRequest mapHttpError(response, key)
+                return@executeRequestWithRetry mapHttpError(response, key)
             }
             CipherSiloResult.Success(Unit)
         }
@@ -372,18 +419,22 @@ class OkHttpS3StorageProvider(
 
     override suspend fun deleteObject(key: String): CipherSiloResult<Unit> =
         withContext(Dispatchers.IO) {
-            val request = buildSignedRequest(
-                method = "DELETE",
-                key = key,
-                queryParams = emptyList(),
-                extraHeadersToSign = emptyMap(),
-                payloadHashHex = AwsSigV4Signer.EMPTY_PAYLOAD_SHA256,
-                body = null,
-                meta = S3RequestMeta(StorageOpType.DELETE_OBJECT, OperationClass.FREE, sourceTag)
-            )
-            executeRequest(request, key) { response ->
+            executeRequestWithRetry(
+                requestBuilder = {
+                    buildSignedRequest(
+                        method = "DELETE",
+                        key = key,
+                        queryParams = emptyList(),
+                        extraHeadersToSign = emptyMap(),
+                        payloadHashHex = AwsSigV4Signer.EMPTY_PAYLOAD_SHA256,
+                        body = null,
+                        meta = S3RequestMeta(StorageOpType.DELETE_OBJECT, OperationClass.FREE, sourceTag)
+                    )
+                },
+                key = key
+            ) { response ->
                 if (!response.isSuccessful && response.code != 404) {
-                    return@executeRequest mapHttpError(response, key)
+                    return@executeRequestWithRetry mapHttpError(response, key)
                 }
                 CipherSiloResult.Success(Unit)
             }
@@ -397,26 +448,29 @@ class OkHttpS3StorageProvider(
                 val xmlBytes = S3XmlParser.buildDeleteObjectsXml(batch)
                 val payloadHash = AwsSigV4Signer.sha256Hex(xmlBytes)
                 val contentMd5 = AwsSigV4Signer.md5Base64(xmlBytes)
-                val body = byteArrayRequestBody(APPLICATION_XML, xmlBytes)
-                val request = buildSignedRequest(
-                    method = "POST",
-                    key = null,
-                    queryParams = listOf("delete" to ""),
-                    extraHeadersToSign = mapOf(
-                        "content-type" to APPLICATION_XML_VALUE,
-                        "content-md5" to contentMd5
-                    ),
-                    payloadHashHex = payloadHash,
-                    body = body,
-                    meta = S3RequestMeta(
-                        StorageOpType.DELETE_OBJECTS_BATCH,
-                        OperationClass.FREE,
-                        sourceTag
-                    )
-                )
-                val batchResult = executeRequest(request, key = null) { response ->
+                val batchResult = executeRequestWithRetry(
+                    requestBuilder = {
+                        buildSignedRequest(
+                            method = "POST",
+                            key = null,
+                            queryParams = listOf("delete" to ""),
+                            extraHeadersToSign = mapOf(
+                                "content-type" to APPLICATION_XML_VALUE,
+                                "content-md5" to contentMd5
+                            ),
+                            payloadHashHex = payloadHash,
+                            body = byteArrayRequestBody(APPLICATION_XML, xmlBytes),
+                            meta = S3RequestMeta(
+                                StorageOpType.DELETE_OBJECTS_BATCH,
+                                OperationClass.FREE,
+                                sourceTag
+                            )
+                        )
+                    },
+                    key = null
+                ) { response ->
                     if (!response.isSuccessful) {
-                        return@executeRequest mapHttpError(response, null)
+                        return@executeRequestWithRetry mapHttpError(response, null)
                     }
                     val xml = response.body?.string().orEmpty()
                     val deleted = S3XmlParser.parseDeleteResult(xml)
@@ -493,18 +547,35 @@ class OkHttpS3StorageProvider(
         return builder.method(method, body).build()
     }
 
-    private inline fun <T> executeRequest(
-        request: Request,
+    private suspend inline fun <T> executeRequestWithRetry(
+        crossinline requestBuilder: () -> Request,
         key: String?,
-        onResponse: (Response) -> CipherSiloResult<T>
-    ): CipherSiloResult<T> = try {
-        client.newCall(request).execute().use(onResponse)
-    } catch (io: IOException) {
-        CipherSiloResult.Failure(mapIoException(io))
-    } catch (t: Throwable) {
-        CipherSiloResult.Failure(
-            CipherSiloError.StorageError.IoFailure(t.message ?: "Unexpected storage failure", t)
-        )
+        crossinline onResponse: (Response) -> CipherSiloResult<T>
+    ): CipherSiloResult<T> = executeWithS3Retry(
+        policy = retryPolicy,
+        sleep = sleepFn
+    ) {
+        try {
+            val request = requestBuilder()
+            client.newCall(request).awaitCancellable().use { response ->
+                val retryAfter = if (response.code == 429 || response.code == 503) {
+                    parseRetryAfterMs(response.header("Retry-After"))
+                } else {
+                    null
+                }
+                S3RetryAttempt(onResponse(response), retryAfterMs = retryAfter)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (io: IOException) {
+            S3RetryAttempt(CipherSiloResult.Failure(mapIoException(io)))
+        } catch (t: Throwable) {
+            S3RetryAttempt(
+                CipherSiloResult.Failure(
+                    CipherSiloError.StorageError.IoFailure(t.message ?: "Unexpected storage failure", t)
+                )
+            )
+        }
     }
 
     private fun mapHttpError(response: Response, key: String?): CipherSiloResult.Failure {
@@ -583,6 +654,11 @@ class OkHttpS3StorageProvider(
             message = "Could not connect to the endpoint URL.",
             diagnosticCode = "ConnectException"
         )
+        io is SocketException || io is EOFException || io is InterruptedIOException ->
+            CipherSiloError.StorageError.IoFailure(
+                message = io.message?.takeIf { it.isNotBlank() } ?: "Connection interrupted (${io.javaClass.simpleName})",
+                cause = io
+            )
         else -> CipherSiloError.StorageError.IoFailure(io.message ?: "Network I/O failure", io)
     }
 
