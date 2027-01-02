@@ -121,6 +121,11 @@ sealed class CipherSiloError(
         data class InsufficientDiskSpace(val requiredBytes: Long, val availableBytes: Long) :
             StorageError("Insufficient local disk space")
 
+        data class InsufficientRemoteStorage(
+            override val message: String = "Remote storage is full",
+            override val diagnosticCode: String? = "InsufficientStorage"
+        ) : StorageError(message)
+
         data class MultipartPartTooSmall(override val message: String) : StorageError(message)
         data class IoFailure(
             override val message: String,

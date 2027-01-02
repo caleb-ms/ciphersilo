@@ -20,11 +20,23 @@ enum class ProviderPreset(
         defaultRegion = "us-west-004",
         defaultAddressingStyle = AddressingStyle.VIRTUAL_HOSTED
     ),
+    GCS(
+        displayName = "Google Cloud Storage",
+        defaultRegion = "auto",
+        defaultAddressingStyle = AddressingStyle.PATH_STYLE
+    ),
+    WEBDAV(
+        displayName = "WebDAV",
+        defaultRegion = "webdav",
+        defaultAddressingStyle = AddressingStyle.PATH_STYLE
+    ),
     CUSTOM_S3(
         displayName = "Custom S3 / MinIO",
         defaultRegion = "us-east-1",
         defaultAddressingStyle = AddressingStyle.PATH_STYLE
-    )
+    );
+
+    val isWebDav: Boolean get() = this == WEBDAV
 }
 
 enum class AddressingStyle {
@@ -53,7 +65,16 @@ data class BucketConfig(
     val credentials: StorageCredentials
 ) {
     /** Deterministic Credential Manager identifier per Blueprint Section 5.3. */
-    fun credentialManagerId(): String = "ciphersilo:$bucketName"
+    fun credentialManagerId(): String {
+        if (preset == ProviderPreset.WEBDAV && bucketName.isBlank()) {
+            val host = runCatching { java.net.URI(endpointUrl).host }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: "webdav"
+            return "ciphersilo:$host"
+        }
+        return "ciphersilo:$bucketName"
+    }
 
     override fun toString(): String =
         "BucketConfig(preset=$preset, endpointUrl=$endpointUrl, bucketName=$bucketName, region=$region, addressingStyle=$addressingStyle, credentials=<redacted>)"

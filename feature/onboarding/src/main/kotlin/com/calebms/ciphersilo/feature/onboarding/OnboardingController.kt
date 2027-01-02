@@ -79,7 +79,18 @@ data class OnboardingUiState(
     val biometricLockEnabled: Boolean = false,
     val enableAutoBackupOnNewDevice: Boolean = false
 ) {
-    fun credentialManagerId(): String = "ciphersilo:${bucketName.trim()}"
+    fun credentialManagerId(): String {
+        val cleanBucket = bucketName.trim()
+        if (selectedPreset == ProviderPreset.WEBDAV && cleanBucket.isEmpty()) {
+            val normalized = if (endpointUrl.isBlank()) "" else OnboardingController.normalizeEndpointUrl(endpointUrl)
+            val host = runCatching { java.net.URI(normalized).host }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: "webdav"
+            return "ciphersilo:$host"
+        }
+        return "ciphersilo:$cleanBucket"
+    }
 }
 
 class OnboardingController(
@@ -88,7 +99,8 @@ class OnboardingController(
     private val verificationIndexProvider: () -> List<Int> = {
         (0 until 24).shuffled(Random.Default).take(3).sorted()
     },
-    private val clockEpochMs: () -> Long = System::currentTimeMillis
+    private val clockEpochMs: () -> Long = System::currentTimeMillis,
+    private val allowInsecureWebDavHttp: Boolean = false
 ) {
     private val _state = MutableStateFlow(OnboardingUiState())
     val state: StateFlow<OnboardingUiState> = _state.asStateFlow()
@@ -122,6 +134,16 @@ class OnboardingController(
                 }
                 ProviderPreset.BACKBLAZE_B2 -> {
                     newRegion = ""
+                    newEndpoint = ""
+                    newOverride = false
+                }
+                ProviderPreset.GCS -> {
+                    newRegion = "auto"
+                    newEndpoint = GCS_DEFAULT_ENDPOINT
+                    newOverride = false
+                }
+                ProviderPreset.WEBDAV -> {
+                    newRegion = "webdav"
                     newEndpoint = ""
                     newOverride = false
                 }
@@ -202,6 +224,7 @@ class OnboardingController(
                 when (current.selectedPreset) {
                     ProviderPreset.CLOUDFLARE_R2 -> buildR2Endpoint(current.r2AccountId)
                     ProviderPreset.AWS_S3 -> buildAwsEndpoint(current.region)
+                    ProviderPreset.GCS -> GCS_DEFAULT_ENDPOINT
                     else -> current.endpointUrl
                 }
             } else {
@@ -248,6 +271,14 @@ class OnboardingController(
                         nextEndpoint = buildAwsEndpoint(region)
                     }
                 }
+                ProviderPreset.GCS -> {
+                    if (!current.useCustomEndpointOverride && nextEndpoint.isBlank()) {
+                        nextEndpoint = GCS_DEFAULT_ENDPOINT
+                    }
+                }
+                ProviderPreset.WEBDAV -> {
+                    nextRegion = "webdav"
+                }
                 ProviderPreset.CUSTOM_S3 -> Unit
             }
 
@@ -268,11 +299,26 @@ class OnboardingController(
 
     suspend fun probeConnection() {
         val current = _state.value
+        if (current.selectedPreset == ProviderPreset.WEBDAV) {
+            val validationError = validateWebDavBaseUrl(current.endpointUrl, allowInsecureWebDavHttp)
+            if (validationError != null) {
+                _state.update {
+                    it.copy(
+                        errorMessage = validationError,
+                        errorActionHint = null,
+                        errorDiagnosticDetail = null
+                    )
+                }
+                return
+            }
+        }
         val config = buildBucketConfig(current) ?: run {
             val missingMsg = when (current.selectedPreset) {
                 ProviderPreset.BACKBLAZE_B2 -> "Please fill in Endpoint, Bucket Name, keyID, and applicationKey."
                 ProviderPreset.CLOUDFLARE_R2 -> "Please fill in Account ID (or Endpoint), Bucket Name, Access Key ID, and Secret Access Key."
                 ProviderPreset.AWS_S3 -> "Please fill in Region, Bucket Name, Access Key ID, and Secret Access Key."
+                ProviderPreset.GCS -> "Please fill in Bucket Name, HMAC Access Key, and HMAC Secret."
+                ProviderPreset.WEBDAV -> "Please fill in WebDAV URL, Username, and App Password."
                 ProviderPreset.CUSTOM_S3 -> "Please fill in Endpoint URL, Bucket Name, Access Key ID, and Secret Access Key."
             }
             _state.update {
@@ -652,19 +698,37 @@ class OnboardingController(
             state.selectedPreset == ProviderPreset.AWS_S3 &&
                 !state.useCustomEndpointOverride &&
                 state.endpointUrl.isBlank() -> buildAwsEndpoint(state.region)
+            state.selectedPreset == ProviderPreset.GCS &&
+                !state.useCustomEndpointOverride &&
+                state.endpointUrl.isBlank() -> GCS_DEFAULT_ENDPOINT
             else -> state.endpointUrl
         }.trim()
 
-        val bucket = state.bucketName.trim()
         val accessKey = state.accessKeyId.trim()
-        val secretKey = state.secretAccessKey.trim()
-        if (rawEndpoint.isEmpty() || bucket.isEmpty() || accessKey.isEmpty() || secretKey.isEmpty()) {
+        val secretKey = if (state.selectedPreset == ProviderPreset.WEBDAV) {
+            state.secretAccessKey
+        } else {
+            state.secretAccessKey.trim()
+        }
+        val bucket = if (state.selectedPreset == ProviderPreset.WEBDAV) {
+            state.bucketName.trim().split('/').filter { it.isNotEmpty() }.joinToString("/")
+        } else {
+            state.bucketName.trim()
+        }
+        val requiresBucket = state.selectedPreset != ProviderPreset.WEBDAV
+        if (rawEndpoint.isEmpty() || (requiresBucket && bucket.isEmpty()) || accessKey.isEmpty() || secretKey.isEmpty()) {
             return null
         }
 
-        val normalizedEndpoint = normalizeEndpointUrl(rawEndpoint)
+        val normalizedEndpoint = if (state.selectedPreset == ProviderPreset.WEBDAV) {
+            rawEndpoint.trimEnd('/')
+        } else {
+            normalizeEndpointUrl(rawEndpoint)
+        }
         val effectiveRegion = when (state.selectedPreset) {
             ProviderPreset.CLOUDFLARE_R2 -> "auto"
+            ProviderPreset.GCS -> state.region.trim().ifEmpty { "auto" }
+            ProviderPreset.WEBDAV -> "webdav"
             ProviderPreset.BACKBLAZE_B2 -> state.region.trim()
                 .ifEmpty { parseBackblazeRegion(normalizedEndpoint).orEmpty() }
                 .ifEmpty { state.selectedPreset.defaultRegion }
@@ -676,7 +740,11 @@ class OnboardingController(
             endpointUrl = normalizedEndpoint,
             bucketName = bucket,
             region = effectiveRegion,
-            addressingStyle = state.addressingStyle,
+            addressingStyle = if (state.selectedPreset == ProviderPreset.WEBDAV) {
+                AddressingStyle.PATH_STYLE
+            } else {
+                state.addressingStyle
+            },
             credentials = StorageCredentials(accessKeyId = accessKey, secretAccessKey = secretKey)
         )
     }
@@ -740,14 +808,32 @@ class OnboardingController(
                 "Your endpoint region and signing region don't match.",
                 diagnostic
             )
-            code == "InvalidAccessKeyId" -> Triple(
+            code == "InvalidAccessKeyId" || code == "InvalidSecurity" -> Triple(
                 "Key ID not recognized.",
                 "Double-check $keyIdLabel (no leading or trailing spaces).",
                 diagnostic
             )
+            error is CipherSiloError.AuthError.InvalidCredentials && state.selectedPreset == ProviderPreset.WEBDAV -> Triple(
+                "WebDAV authentication failed.",
+                "Double-check your Username and dedicated App Password.",
+                diagnostic
+            )
+            error is CipherSiloError.StorageError.InsufficientRemoteStorage -> Triple(
+                "Remote WebDAV storage is full.",
+                "Free up space or increase your storage quota before uploading.",
+                diagnostic
+            )
             error is CipherSiloError.AuthError.AccessDenied || code == "AccessDenied" -> Triple(
-                "This key doesn't have permission for this bucket.",
-                "Confirm the key has Read & Write access scoped to this exact bucket.",
+                if (state.selectedPreset == ProviderPreset.WEBDAV) {
+                    "This account doesn't have permission for that WebDAV path."
+                } else {
+                    "This key doesn't have permission for this bucket."
+                },
+                if (state.selectedPreset == ProviderPreset.WEBDAV) {
+                    "Verify the WebDAV URL and confirm your App Password has read/write access."
+                } else {
+                    "Confirm the key has Read & Write access scoped to this exact bucket."
+                },
                 diagnostic
             )
             error is CipherSiloError.StorageError.BucketNotFound || code == "NoSuchBucket" -> Triple(
@@ -796,9 +882,50 @@ class OnboardingController(
     }
 
     companion object {
+        const val GCS_DEFAULT_ENDPOINT = "https://storage.googleapis.com"
         private val BACKBLAZE_REGION_REGEX = Regex("""(?i)s3\.([a-z0-9-]+)\.backblazeb2\.com""")
         private val R2_URL_ACCOUNT_REGEX = Regex("""(?i)^https?://([a-z0-9-]+)\.r2\.cloudflarestorage\.com/?.*$""")
         private val R2_ACCOUNT_ID_REGEX = Regex("^[0-9a-fA-F]{32}$")
+        private val IPV4_REGEX = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""")
+
+        fun validateWebDavBaseUrl(rawUrl: String, allowInsecureHttp: Boolean): String? {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return "Please enter your WebDAV server URL."
+            val uri = runCatching { java.net.URI(trimmed) }.getOrNull()
+                ?: return "Invalid WebDAV URL."
+            val scheme = uri.scheme?.lowercase(Locale.ROOT)
+                ?: return "WebDAV URL must start with https://."
+            if (uri.host.isNullOrBlank()) return "Invalid WebDAV URL — missing hostname."
+            if (!uri.rawUserInfo.isNullOrEmpty()) {
+                return "Do not embed credentials in the WebDAV URL. Use the Username and Password fields."
+            }
+            if (uri.rawQuery != null || uri.rawFragment != null) {
+                return "WebDAV URL must not contain query parameters or fragments."
+            }
+            return when (scheme) {
+                "https" -> null
+                "http" -> when {
+                    !allowInsecureHttp -> "HTTPS is required for WebDAV connections."
+                    !isLocalOrPrivateHost(uri.host) ->
+                        "Insecure HTTP is only permitted for localhost or local LAN hosts in debug builds."
+                    else -> null
+                }
+                else -> "WebDAV URL must use https://."
+            }
+        }
+
+        private fun isLocalOrPrivateHost(host: String): Boolean {
+            val lower = host.trim().trim('[', ']').lowercase(Locale.ROOT)
+            if (lower == "localhost" || lower == "127.0.0.1" || lower == "::1" || lower == "10.0.2.2") {
+                return true
+            }
+            if (lower.endsWith(".local")) return true
+            val match = IPV4_REGEX.matchEntire(lower) ?: return false
+            val octets = match.groupValues.drop(1).map { it.toIntOrNull() ?: return false }
+            if (octets.any { it !in 0..255 }) return false
+            val (a, b) = octets[0] to octets[1]
+            return a == 127 || a == 10 || (a == 172 && b in 16..31) || (a == 192 && b == 168)
+        }
 
         fun isValidR2AccountIdFormat(accountId: String): Boolean =
             R2_ACCOUNT_ID_REGEX.matches(accountId.trim())

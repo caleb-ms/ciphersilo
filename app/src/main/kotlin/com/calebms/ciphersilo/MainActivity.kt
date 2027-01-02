@@ -285,7 +285,8 @@ class MainActivity : FragmentActivity() {
                         val onboardingController = remember {
                             OnboardingController(
                                 gateway = container.onboardingGateway,
-                                credentialBridge = AndroidCredentialManagerBridge(this@MainActivity)
+                                credentialBridge = AndroidCredentialManagerBridge(this@MainActivity),
+                                allowInsecureWebDavHttp = BuildConfig.DEBUG
                             )
                         }
                         Scaffold(
@@ -322,8 +323,22 @@ class MainActivity : FragmentActivity() {
                             containerColor = MaterialTheme.colorScheme.background,
                             snackbarHost = { CipherSiloSnackbarHost(rootSnackbarHost) }
                         ) { innerPadding ->
+                            val lockedConfig = current.bucketConfig
+                            val lockedSummary = if (lockedConfig.preset.isWebDav) {
+                                val host = runCatching { java.net.URI(lockedConfig.endpointUrl).host }
+                                    .getOrNull()
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: "WebDAV"
+                                if (lockedConfig.bucketName.isNotBlank()) {
+                                    "${lockedConfig.preset.displayName} • $host/${lockedConfig.bucketName}"
+                                } else {
+                                    "${lockedConfig.preset.displayName} • $host"
+                                }
+                            } else {
+                                "${lockedConfig.preset.displayName} • ${lockedConfig.bucketName} (${lockedConfig.region})"
+                            }
                             VaultLockedScreen(
-                                bucketSummary = "${current.bucketConfig.preset.displayName} • ${current.bucketConfig.bucketName} (${current.bucketConfig.region})",
+                                bucketSummary = lockedSummary,
                                 canUnlockWithBiometric = current.canUnlockWithBiometric,
                                 onTriggerBiometricUnlock = {
                                     if (!canAuthenticateWithBiometrics()) {
@@ -1037,6 +1052,7 @@ private fun UnlockedAppShell(
                 when (selectedTab) {
                     0 -> DashboardScreen(
                         controller = dashboardController,
+                        bucketPreset = session.bucketConfig.preset,
                         onRequestManualFilePicker = {
                             onBeforeExternalLaunch()
                             manualFilesLauncher.launch(arrayOf("*/*"))

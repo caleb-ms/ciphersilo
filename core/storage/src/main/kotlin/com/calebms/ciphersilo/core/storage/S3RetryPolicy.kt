@@ -33,7 +33,7 @@ private val TRANSIENT_IO_MESSAGE_MARKERS = listOf(
 
 /**
  * Classifies whether a storage/sync error is transient and safe to retry with backoff,
- * strictly separating temporary drops from permanent auth, bucket, crypto, or 4xx errors.
+ * strictly separating temporary drops from permanent auth, quota (507), bucket, crypto, or 4xx errors.
  */
 fun isTransientRetryable(error: CipherSiloError): Boolean = when (error) {
     is CipherSiloError.NetworkError.Timeout -> true
@@ -53,7 +53,7 @@ fun isTransientRetryable(error: CipherSiloError): Boolean = when (error) {
         val transientMsg = TRANSIENT_IO_MESSAGE_MARKERS.any { msg.contains(it) }
         transientCause || transientMsg
     }
-    // Permanent errors — fail fast without burning Class A/B ops or retries.
+    // Permanent errors — fail fast without burning requests or retries.
     is CipherSiloError.AuthError -> false
     is CipherSiloError.CryptoError -> false
     is CipherSiloError.VaultError -> false
@@ -62,6 +62,7 @@ fun isTransientRetryable(error: CipherSiloError): Boolean = when (error) {
     is CipherSiloError.StorageError.BucketNotFound -> false
     is CipherSiloError.StorageError.ObjectNotFound -> false
     is CipherSiloError.StorageError.InsufficientDiskSpace -> false
+    is CipherSiloError.StorageError.InsufficientRemoteStorage -> false
     is CipherSiloError.StorageError.MultipartPartTooSmall -> false
     is CipherSiloError.SyncError -> false
 }

@@ -18,11 +18,13 @@ import com.calebms.ciphersilo.core.model.ConnectionProbeResult
 import com.calebms.ciphersilo.core.model.MasterKey
 import com.calebms.ciphersilo.core.model.MediaPreviewSource
 import com.calebms.ciphersilo.core.model.PassphraseStrength
+import com.calebms.ciphersilo.core.model.ProviderPreset
 import com.calebms.ciphersilo.core.model.StorageProvider
 import com.calebms.ciphersilo.core.model.SyncPreferences
 import com.calebms.ciphersilo.core.model.ThemeMode
 import com.calebms.ciphersilo.core.model.UsageSummary
 import com.calebms.ciphersilo.core.storage.OkHttpS3StorageProvider
+import com.calebms.ciphersilo.core.storage.WebDavStorageProvider
 import com.calebms.ciphersilo.core.sync.AndroidMediaStoreFileExporter
 import com.calebms.ciphersilo.core.sync.AndroidMediaStoreScanner
 import com.calebms.ciphersilo.core.sync.AndroidSafDownloadFolderBridge
@@ -463,8 +465,15 @@ class AppContainer(context: Context) {
         }
 
         val settingsGateway = object : SettingsGateway {
-            override fun bucketSummary(): String =
+            override fun bucketSummary(): String = if (config.preset == ProviderPreset.WEBDAV) {
+                val host = runCatching { java.net.URI(config.endpointUrl).host }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: config.endpointUrl
+                if (config.bucketName.isNotBlank()) "$host / ${config.bucketName}" else host
+            } else {
                 "${config.bucketName} • ${config.region}"
+            }
 
             override suspend fun changePassphrase(newPassphrase: CharArray): CipherSiloResult<Unit> =
                 repository.rotatePassphrase(newPassphrase)
@@ -494,7 +503,8 @@ class AppContainer(context: Context) {
                 formatRedactedUsageReport(
                     summary = summary,
                     flavor = BuildConfig.DISTRIBUTION_FLAVOR,
-                    versionName = BuildConfig.VERSION_NAME
+                    versionName = BuildConfig.VERSION_NAME,
+                    isWebDav = config.preset == ProviderPreset.WEBDAV
                 )
 
             override fun clearThumbnailCache() {
@@ -539,14 +549,27 @@ class AppContainer(context: Context) {
         appVersion = BuildConfig.VERSION_NAME
     )
 
-    private fun storageProviderFor(config: BucketConfig): StorageProvider = OkHttpS3StorageProvider(
-        config = config,
-        onUsageEvent = { event ->
-            appScope.launch {
-                localStore.appendUsageEvent(event)
-            }
+    private fun storageProviderFor(config: BucketConfig): StorageProvider =
+        if (config.preset == ProviderPreset.WEBDAV) {
+            WebDavStorageProvider(
+                config = config,
+                allowInsecureHttp = BuildConfig.DEBUG,
+                onUsageEvent = { event ->
+                    appScope.launch {
+                        localStore.appendUsageEvent(event)
+                    }
+                }
+            )
+        } else {
+            OkHttpS3StorageProvider(
+                config = config,
+                onUsageEvent = { event ->
+                    appScope.launch {
+                        localStore.appendUsageEvent(event)
+                    }
+                }
+            )
         }
-    )
 
     private fun replacePendingSession(config: BucketConfig, masterKey: MasterKey) {
         pendingMasterKey?.takeIf { it !== masterKey }?.close()

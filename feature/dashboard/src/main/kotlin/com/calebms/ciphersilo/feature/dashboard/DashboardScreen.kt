@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.calebms.ciphersilo.core.model.ProviderPreset
 import com.calebms.ciphersilo.core.model.SyncState
 import com.calebms.ciphersilo.core.model.TransferDirection
 import com.calebms.ciphersilo.core.model.TransferStatus
@@ -76,6 +77,7 @@ private const val DEFAULT_VISIBLE_TRANSFERS = 25
 fun DashboardScreen(
     controller: DashboardController,
     onRequestManualFilePicker: () -> Unit,
+    bucketPreset: ProviderPreset = ProviderPreset.CUSTOM_S3,
     onShowSnackbar: (String) -> Unit = {},
     onShowActionSnackbar: (String, String, () -> Unit) -> Unit = { msg, _, _ -> onShowSnackbar(msg) }
 ) {
@@ -147,6 +149,7 @@ fun DashboardScreen(
             UsageMetricsCard(
                 timeframe = timeframe,
                 usage = usage,
+                isWebDav = bucketPreset == ProviderPreset.WEBDAV,
                 onSelectTimeframe = { controller.selectTimeframe(it) }
             )
         }
@@ -384,6 +387,7 @@ private fun HeroStatusCard(
 private fun UsageMetricsCard(
     timeframe: UsageTimeframe,
     usage: UsageSummary,
+    isWebDav: Boolean,
     onSelectTimeframe: (UsageTimeframe) -> Unit
 ) {
     Card(
@@ -439,9 +443,9 @@ private fun UsageMetricsCard(
                 )
                 MetricTile(
                     icon = Icons.Rounded.ArrowUpward,
-                    label = "Class A Ops",
+                    label = if (isWebDav) "Write Requests" else "Class A Ops",
                     value = "${usage.classAOps}",
-                    sublabel = "Writes / Lists",
+                    sublabel = if (isWebDav) "PUT / MKCOL / LIST" else "Writes / Lists",
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -451,9 +455,9 @@ private fun UsageMetricsCard(
             ) {
                 MetricTile(
                     icon = Icons.Rounded.ArrowDownward,
-                    label = "Class B Ops",
+                    label = if (isWebDav) "Read Requests" else "Class B Ops",
                     value = "${usage.classBOps}",
-                    sublabel = "Reads / Heads",
+                    sublabel = if (isWebDav) "GET / HEAD" else "Reads / Heads",
                     modifier = Modifier.weight(1f)
                 )
                 MetricTile(

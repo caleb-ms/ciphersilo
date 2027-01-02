@@ -593,7 +593,7 @@ class OkHttpS3StorageProvider(
                 CipherSiloError.AuthError.ClockSkew(diagnosticCode = code)
             code == "AuthorizationHeaderMalformed" ->
                 CipherSiloError.AuthError.RegionMismatch(message = message, diagnosticCode = code)
-            code in setOf("InvalidAccessKeyId", "SignatureDoesNotMatch") ->
+            code in setOf("InvalidAccessKeyId", "SignatureDoesNotMatch", "InvalidSecurity") ->
                 CipherSiloError.AuthError.InvalidCredentials(message = message, diagnosticCode = code)
             response.code == 403 ->
                 CipherSiloError.AuthError.AccessDenied(

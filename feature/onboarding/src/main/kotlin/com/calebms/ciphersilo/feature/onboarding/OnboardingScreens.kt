@@ -310,6 +310,8 @@ private fun ProviderLogoBadge(preset: ProviderPreset) {
         ProviderPreset.CLOUDFLARE_R2 -> R.drawable.ic_provider_cloudflare_r2 to Color(0xFFF38020).copy(alpha = 0.14f)
         ProviderPreset.AWS_S3 -> R.drawable.ic_provider_aws_s3 to Color(0xFFFF9900).copy(alpha = 0.14f)
         ProviderPreset.BACKBLAZE_B2 -> R.drawable.ic_provider_backblaze_b2 to Color(0xFFE21E29).copy(alpha = 0.14f)
+        ProviderPreset.GCS -> R.drawable.ic_provider_gcs to Color(0xFF4285F4).copy(alpha = 0.14f)
+        ProviderPreset.WEBDAV -> R.drawable.ic_provider_webdav to Color(0xFF0082C9).copy(alpha = 0.14f)
         ProviderPreset.CUSTOM_S3 -> R.drawable.ic_provider_custom_s3 to MaterialTheme.colorScheme.primaryContainer
     }
     Box(
@@ -357,7 +359,7 @@ private fun WelcomeStep(
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             WelcomeHighlightRow(Icons.Rounded.Lock, "Encrypted on your device before upload (XChaCha20-Poly1305).")
             WelcomeHighlightRow(Icons.Rounded.Shield, "Zero developer servers, accounts, or telemetry.")
-            WelcomeHighlightRow(Icons.Rounded.Key, "Bring your own bucket: R2, Backblaze B2, AWS S3, or MinIO.")
+            WelcomeHighlightRow(Icons.Rounded.Key, "Bring your own storage: R2, B2, AWS S3, GCS, WebDAV, or MinIO.")
         }
     }
 
@@ -411,7 +413,7 @@ private fun ChooseProviderStep(
 ) {
     Text("Choose Storage Provider", style = MaterialTheme.typography.headlineMedium)
     Text(
-        "Connect any private S3-compatible bucket you own.",
+        "Connect any private S3-compatible bucket or WebDAV server you own.",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
@@ -420,6 +422,8 @@ private fun ChooseProviderStep(
             ProviderPreset.CLOUDFLARE_R2 -> "Compatible with Cloudflare R2"
             ProviderPreset.AWS_S3 -> "Compatible with Amazon S3"
             ProviderPreset.BACKBLAZE_B2 -> "Compatible with Backblaze B2 S3 API"
+            ProviderPreset.GCS -> "S3 Interoperability (HMAC keys, no GMS)"
+            ProviderPreset.WEBDAV -> "Nextcloud, ownCloud, Synology, Hetzner"
             ProviderPreset.CUSTOM_S3 -> "Self-hosted MinIO, Ceph, or custom S3"
         }
         TonalCard(
@@ -824,6 +828,131 @@ private fun CredentialsStep(
             )
         }
 
+        ProviderPreset.GCS -> {
+            var regionExpanded by remember { mutableStateOf(false) }
+            if (state.useCustomEndpointOverride) {
+                OutlinedTextField(
+                    value = state.endpointUrl,
+                    onValueChange = { controller.updateCredentials(endpointUrl = it) },
+                    label = { Text("GCS Endpoint URL") },
+                    supportingText = { Text("Default: ${OnboardingController.GCS_DEFAULT_ENDPOINT}") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+            } else {
+                Text(
+                    text = "Endpoint: ${OnboardingController.GCS_DEFAULT_ENDPOINT} (path-style)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            OutlinedTextField(
+                value = state.bucketName,
+                onValueChange = { controller.updateCredentials(bucketName = it) },
+                label = { Text("Bucket Name") },
+                supportingText = { Text("Exact private GCS bucket name") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            ExposedDropdownMenuBox(
+                expanded = regionExpanded,
+                onExpandedChange = { regionExpanded = !regionExpanded },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedTextField(
+                    value = state.region,
+                    onValueChange = { controller.updateCredentials(region = it) },
+                    label = { Text("Bucket Location (optional)") },
+                    supportingText = { Text("Default: auto (GCS XML API routes by bucket name)") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = regionExpanded) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable)
+                )
+                ExposedDropdownMenu(
+                    expanded = regionExpanded,
+                    onDismissRequest = { regionExpanded = false }
+                ) {
+                    ProviderGuides.GCS_REGIONS.forEach { regionOption ->
+                        DropdownMenuItem(
+                            text = { Text(regionOption) },
+                            onClick = {
+                                controller.updateCredentials(region = regionOption)
+                                regionExpanded = false
+                            }
+                        )
+                    }
+                }
+            }
+            OutlinedTextField(
+                value = state.accessKeyId,
+                onValueChange = { controller.updateCredentials(accessKeyId = it) },
+                label = { Text("HMAC Access Key") },
+                supportingText = { Text("Service account HMAC Access ID (GOOG...)") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = state.secretAccessKey,
+                onValueChange = { controller.updateCredentials(secretAccessKey = it) },
+                label = { Text("HMAC Secret") },
+                supportingText = { Text("Shown only once when creating the HMAC key") },
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+        }
+
+        ProviderPreset.WEBDAV -> {
+            var showWebDavPassword by rememberSaveable { mutableStateOf(false) }
+            OutlinedTextField(
+                value = state.endpointUrl,
+                onValueChange = { controller.updateCredentials(endpointUrl = it) },
+                label = { Text("WebDAV Base URL") },
+                supportingText = { Text("e.g., https://cloud.example.com/remote.php/dav/files/USER/") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = state.bucketName,
+                onValueChange = { controller.updateCredentials(bucketName = it) },
+                label = { Text("Vault Subfolder (optional)") },
+                supportingText = { Text("e.g., CipherSilo (keeps vault isolated from other files)") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = state.accessKeyId,
+                onValueChange = { controller.updateCredentials(accessKeyId = it) },
+                label = { Text("Username") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = state.secretAccessKey,
+                onValueChange = { controller.updateCredentials(secretAccessKey = it) },
+                label = { Text("Password / App Password") },
+                supportingText = { Text("Stored encrypted in Android Keystore") },
+                visualTransformation = if (showWebDavPassword) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
+                trailingIcon = {
+                    IconButton(onClick = { showWebDavPassword = !showWebDavPassword }) {
+                        Icon(
+                            imageVector = if (showWebDavPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = if (showWebDavPassword) "Hide password" else "Show password"
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+        }
+
         ProviderPreset.CUSTOM_S3 -> {
             OutlinedTextField(
                 value = state.endpointUrl,
@@ -865,34 +994,37 @@ private fun CredentialsStep(
         }
     }
 
-    if (state.selectedPreset == ProviderPreset.CUSTOM_S3) {
-        AddressingStyleChips(state, controller)
-    } else {
-        TextButton(onClick = { showAdvanced = !showAdvanced }) {
-            Icon(
-                imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(Modifier.width(4.dp))
-            Text(if (showAdvanced) "Hide Advanced" else "Advanced")
-        }
-        if (showAdvanced) {
-            TonalCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("Addressing Style", style = MaterialTheme.typography.labelLarge)
-                    AddressingStyleChips(state, controller)
-                    if (state.selectedPreset == ProviderPreset.CLOUDFLARE_R2 ||
-                        state.selectedPreset == ProviderPreset.AWS_S3
+    when (state.selectedPreset) {
+        ProviderPreset.WEBDAV -> Unit
+        ProviderPreset.CUSTOM_S3 -> AddressingStyleChips(state, controller)
+        else -> {
+            TextButton(onClick = { showAdvanced = !showAdvanced }) {
+                Icon(
+                    imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(if (showAdvanced) "Hide Advanced" else "Advanced")
+            }
+            if (showAdvanced) {
+                TonalCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        ToggleRow(
-                            label = "Paste full endpoint URL override",
-                            checked = state.useCustomEndpointOverride,
-                            onCheckedChange = { controller.toggleCustomEndpointOverride(it) }
-                        )
+                        Text("Addressing Style", style = MaterialTheme.typography.labelLarge)
+                        AddressingStyleChips(state, controller)
+                        if (state.selectedPreset == ProviderPreset.CLOUDFLARE_R2 ||
+                            state.selectedPreset == ProviderPreset.AWS_S3 ||
+                            state.selectedPreset == ProviderPreset.GCS
+                        ) {
+                            ToggleRow(
+                                label = "Paste full endpoint URL override",
+                                checked = state.useCustomEndpointOverride,
+                                onCheckedChange = { controller.toggleCustomEndpointOverride(it) }
+                            )
+                        }
                     }
                 }
             }

@@ -7,9 +7,11 @@ import com.calebms.ciphersilo.core.model.StorageCredentials
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
 /**
- * Factory helpers for all four locked v1 S3-compatible provider presets (Blueprint Section 6.2).
+ * Factory helpers for all S3-compatible provider presets (R2, AWS S3, B2, GCS HMAC, Custom S3)
+ * and the non-S3 WebDAV storage adapter.
  */
 object ProviderPresets {
+    const val GCS_DEFAULT_ENDPOINT = "https://storage.googleapis.com"
     private val B2_REGION_REGEX = Regex("s3\\.([a-z0-9-]+)\\.backblazeb2\\.com", RegexOption.IGNORE_CASE)
 
     fun cloudflareR2(
@@ -63,6 +65,47 @@ object ProviderPresets {
             region = region,
             addressingStyle = addressingStyle,
             credentials = credentials
+        )
+    }
+
+    fun gcs(
+        bucketName: String,
+        credentials: StorageCredentials,
+        region: String = "auto",
+        endpointUrl: String = GCS_DEFAULT_ENDPOINT,
+        addressingStyle: AddressingStyle = AddressingStyle.PATH_STYLE
+    ): BucketConfig {
+        require(bucketName.isNotBlank()) { "bucketName must not be blank" }
+        require(endpointUrl.isNotBlank()) { "endpointUrl must not be blank" }
+        return BucketConfig(
+            preset = ProviderPreset.GCS,
+            endpointUrl = endpointUrl.trim().trimEnd('/'),
+            bucketName = bucketName.trim(),
+            region = region.trim().ifEmpty { "auto" },
+            addressingStyle = addressingStyle,
+            credentials = credentials
+        )
+    }
+
+    fun webDav(
+        baseUrl: String,
+        username: String,
+        password: String,
+        subfolder: String = "",
+        allowInsecureHttp: Boolean = false
+    ): BucketConfig {
+        val normalizedBase = WebDavUrlHelper.validateAndNormalizeBaseUrl(baseUrl, allowInsecureHttp)
+        val normalizedSubfolder = WebDavUrlHelper.normalizeSubfolder(subfolder)
+        return BucketConfig(
+            preset = ProviderPreset.WEBDAV,
+            endpointUrl = normalizedBase,
+            bucketName = normalizedSubfolder,
+            region = "webdav",
+            addressingStyle = AddressingStyle.PATH_STYLE,
+            credentials = StorageCredentials(
+                accessKeyId = username.trim(),
+                secretAccessKey = password
+            )
         )
     }
 

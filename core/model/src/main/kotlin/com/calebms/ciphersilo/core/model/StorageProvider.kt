@@ -44,6 +44,12 @@ data class ByteRange(
  * - Send Base64 `Content-MD5` on batch `deleteObjects` XML calls, with fallback to individual deletes.
  */
 interface StorageProvider {
+    /**
+     * Whether this backend supports S3-style multipart uploads. Non-S3 adapters such as WebDAV
+     * return `false` so callers stream objects directly through [putObject].
+     */
+    val supportsMultipartUploads: Boolean get() = true
+
     suspend fun probeBucket(): CipherSiloResult<ConnectionProbeResult>
 
     suspend fun headObject(key: String): CipherSiloResult<ObjectMetadata?>
