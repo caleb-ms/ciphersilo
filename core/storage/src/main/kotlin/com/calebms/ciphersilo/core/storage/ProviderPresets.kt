@@ -3,6 +3,7 @@ package com.calebms.ciphersilo.core.storage
 import com.calebms.ciphersilo.core.model.AddressingStyle
 import com.calebms.ciphersilo.core.model.BucketConfig
 import com.calebms.ciphersilo.core.model.ProviderPreset
+import com.calebms.ciphersilo.core.model.SftpAuthMode
 import com.calebms.ciphersilo.core.model.StorageCredentials
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
@@ -105,6 +106,39 @@ object ProviderPresets {
             credentials = StorageCredentials(
                 accessKeyId = username.trim(),
                 secretAccessKey = password
+            )
+        )
+    }
+
+    fun sftp(
+        host: String,
+        port: Int = SftpPathHelper.DEFAULT_PORT,
+        username: String,
+        remotePath: String = "/CipherSilo",
+        authMode: SftpAuthMode = SftpAuthMode.PASSWORD,
+        password: String = "",
+        privateKeyPem: String? = null,
+        privateKeyPassphrase: String? = null,
+        pinnedHostKeyFingerprint: String? = null
+    ): BucketConfig {
+        val endpoint = SftpPathHelper.buildEndpointUrl(host = host, port = port)
+        val normalizedPath = SftpPathHelper.normalizeRemoteRootPath(remotePath)
+        val normalizedPin = pinnedHostKeyFingerprint
+            ?.takeIf { it.isNotBlank() }
+            ?.let { SftpPathHelper.normalizeFingerprint(it) }
+        return BucketConfig(
+            preset = ProviderPreset.SFTP,
+            endpointUrl = endpoint,
+            bucketName = normalizedPath,
+            region = "sftp",
+            addressingStyle = AddressingStyle.PATH_STYLE,
+            credentials = StorageCredentials(
+                accessKeyId = username.trim(),
+                secretAccessKey = password,
+                sftpAuthMode = authMode,
+                sftpPrivateKeyPem = privateKeyPem?.takeIf { it.isNotBlank() },
+                sftpPrivateKeyPassphrase = privateKeyPassphrase?.takeIf { it.isNotEmpty() },
+                sftpPinnedHostKeyFingerprint = normalizedPin
             )
         )
     }

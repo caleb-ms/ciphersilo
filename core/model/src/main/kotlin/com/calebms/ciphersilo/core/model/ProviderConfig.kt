@@ -30,6 +30,11 @@ enum class ProviderPreset(
         defaultRegion = "webdav",
         defaultAddressingStyle = AddressingStyle.PATH_STYLE
     ),
+    SFTP(
+        displayName = "SFTP / SSH Server",
+        defaultRegion = "sftp",
+        defaultAddressingStyle = AddressingStyle.PATH_STYLE
+    ),
     CUSTOM_S3(
         displayName = "Custom S3 / MinIO",
         defaultRegion = "us-east-1",
@@ -37,6 +42,7 @@ enum class ProviderPreset(
     );
 
     val isWebDav: Boolean get() = this == WEBDAV
+    val isSftp: Boolean get() = this == SFTP
 }
 
 enum class AddressingStyle {
@@ -44,16 +50,33 @@ enum class AddressingStyle {
     VIRTUAL_HOSTED
 }
 
+enum class SftpAuthMode {
+    PASSWORD,
+    PRIVATE_KEY
+}
+
 /**
- * S3-compatible credentials with redacted [toString] to prevent accidental secret leaks in logs.
+ * Storage credentials with redacted [toString] to prevent accidental secret leaks in logs.
  */
 data class StorageCredentials(
     val accessKeyId: String,
     val secretAccessKey: String,
-    val sessionToken: String? = null
+    val sessionToken: String? = null,
+    val sftpAuthMode: SftpAuthMode = SftpAuthMode.PASSWORD,
+    val sftpPrivateKeyPem: String? = null,
+    val sftpPrivateKeyPassphrase: String? = null,
+    val sftpPinnedHostKeyFingerprint: String? = null
 ) {
     override fun toString(): String =
-        "StorageCredentials(accessKeyId=<redacted>, secretAccessKey=<redacted>, hasSessionToken=${sessionToken != null})"
+        "StorageCredentials(" +
+            "accessKeyId=<redacted>, " +
+            "secretAccessKey=<redacted>, " +
+            "hasSessionToken=${sessionToken != null}, " +
+            "sftpAuthMode=$sftpAuthMode, " +
+            "hasPrivateKey=${!sftpPrivateKeyPem.isNullOrBlank()}, " +
+            "hasKeyPassphrase=${!sftpPrivateKeyPassphrase.isNullOrEmpty()}, " +
+            "hasPinnedHostKey=${!sftpPinnedHostKeyFingerprint.isNullOrBlank()}" +
+            ")"
 }
 
 data class BucketConfig(
@@ -66,6 +89,13 @@ data class BucketConfig(
 ) {
     /** Deterministic Credential Manager identifier per Blueprint Section 5.3. */
     fun credentialManagerId(): String {
+        if (preset == ProviderPreset.SFTP) {
+            val host = runCatching { java.net.URI(endpointUrl).host }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: "sftp"
+            return "ciphersilo:$host"
+        }
         if (preset == ProviderPreset.WEBDAV && bucketName.isBlank()) {
             val host = runCatching { java.net.URI(endpointUrl).host }
                 .getOrNull()

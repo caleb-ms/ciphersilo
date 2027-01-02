@@ -149,7 +149,7 @@ fun DashboardScreen(
             UsageMetricsCard(
                 timeframe = timeframe,
                 usage = usage,
-                isWebDav = bucketPreset == ProviderPreset.WEBDAV,
+                bucketPreset = bucketPreset,
                 onSelectTimeframe = { controller.selectTimeframe(it) }
             )
         }
@@ -387,9 +387,11 @@ private fun HeroStatusCard(
 private fun UsageMetricsCard(
     timeframe: UsageTimeframe,
     usage: UsageSummary,
-    isWebDav: Boolean,
+    bucketPreset: ProviderPreset,
     onSelectTimeframe: (UsageTimeframe) -> Unit
 ) {
+    val isWebDav = bucketPreset == ProviderPreset.WEBDAV
+    val isSftp = bucketPreset == ProviderPreset.SFTP
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -443,9 +445,17 @@ private fun UsageMetricsCard(
                 )
                 MetricTile(
                     icon = Icons.Rounded.ArrowUpward,
-                    label = if (isWebDav) "Write Requests" else "Class A Ops",
+                    label = when {
+                        isSftp -> "Write Ops"
+                        isWebDav -> "Write Requests"
+                        else -> "Class A Ops"
+                    },
                     value = "${usage.classAOps}",
-                    sublabel = if (isWebDav) "PUT / MKCOL / LIST" else "Writes / Lists",
+                    sublabel = when {
+                        isSftp -> "PUT / MKDIR / RENAME"
+                        isWebDav -> "PUT / MKCOL / LIST"
+                        else -> "Writes / Lists"
+                    },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -455,9 +465,17 @@ private fun UsageMetricsCard(
             ) {
                 MetricTile(
                     icon = Icons.Rounded.ArrowDownward,
-                    label = if (isWebDav) "Read Requests" else "Class B Ops",
+                    label = when {
+                        isSftp -> "Read Ops"
+                        isWebDav -> "Read Requests"
+                        else -> "Class B Ops"
+                    },
                     value = "${usage.classBOps}",
-                    sublabel = if (isWebDav) "GET / HEAD" else "Reads / Heads",
+                    sublabel = when {
+                        isSftp -> "STAT / LIST / GET"
+                        isWebDav -> "GET / HEAD"
+                        else -> "Reads / Heads"
+                    },
                     modifier = Modifier.weight(1f)
                 )
                 MetricTile(

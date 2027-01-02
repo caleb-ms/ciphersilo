@@ -35,6 +35,24 @@ sealed class CipherSiloError(
             override val diagnosticCode: String? = "RequestTimeTooSkewed"
         ) : AuthError(message, diagnosticCode = diagnosticCode)
 
+        data class UntrustedHostKey(
+            val host: String,
+            val port: Int,
+            val keyAlgorithm: String,
+            val fingerprintSha256: String,
+            override val message: String = "Server SSH host key requires verification",
+            override val diagnosticCode: String? = "UntrustedHostKey"
+        ) : AuthError(message, diagnosticCode = diagnosticCode)
+
+        data class HostKeyMismatch(
+            val host: String,
+            val port: Int,
+            val expectedFingerprint: String,
+            val actualFingerprint: String,
+            override val message: String = "Server SSH host key changed! Expected $expectedFingerprint but got $actualFingerprint. Connection blocked.",
+            override val diagnosticCode: String? = "HostKeyMismatch"
+        ) : AuthError(message, diagnosticCode = diagnosticCode)
+
         data object VaultLocked : AuthError("Vault is locked")
     }
 
