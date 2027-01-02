@@ -271,6 +271,40 @@ object ProviderGuides {
                 )
             )
         ),
+        ProviderPreset.GOOGLE_DRIVE to ProviderSetupGuide(
+            preset = ProviderPreset.GOOGLE_DRIVE,
+            subtitle = "Zero-GMS OAuth 2.0 PKCE — hidden appDataFolder vault",
+            recommended = false,
+            cards = listOf(
+                ProviderGuideCard(
+                    title = "Sign In via System Browser",
+                    bullets = listOf(
+                        "CipherSilo opens your system browser to sign in with Google using OAuth 2.0 PKCE (loopback redirect).",
+                        "No Google Play Services and no WebView login required."
+                    )
+                ),
+                ProviderGuideCard(
+                    title = "Private drive.appdata Permission Only",
+                    bullets = listOf(
+                        "Requests only the non-sensitive drive.appdata scope (hidden app-data folder).",
+                        "CipherSilo can only see its own encrypted vault — never your personal Drive files."
+                    )
+                ),
+                ProviderGuideCard(
+                    title = "Safe Disconnection",
+                    bullets = listOf(
+                        "Because your vault lives in hidden app data, disconnecting clears and revokes local Keystore tokens without deleting your encrypted cloud backup."
+                    )
+                ),
+                ProviderGuideCard(
+                    title = "Configure OAuth Client ID",
+                    bullets = listOf(
+                        "Create a Desktop OAuth 2.0 Client ID in Google Cloud Console with Google Drive API enabled (see docs/GOOGLE_DRIVE_SETUP.md).",
+                        "Supply GOOGLE_DRIVE_CLIENT_ID at build time or paste a custom Client ID on the next screen."
+                    )
+                )
+            )
+        ),
         ProviderPreset.CUSTOM_S3 to ProviderSetupGuide(
             preset = ProviderPreset.CUSTOM_S3,
             subtitle = "Self-hosted MinIO, Ceph, or compatible S3 API",
@@ -312,6 +346,7 @@ object ProviderGuides {
         guides.getValue(ProviderPreset.BACKBLAZE_B2),
         guides.getValue(ProviderPreset.GCS),
         guides.getValue(ProviderPreset.WEBDAV),
+        guides.getValue(ProviderPreset.GOOGLE_DRIVE),
         guides.getValue(ProviderPreset.CUSTOM_S3)
     )
 

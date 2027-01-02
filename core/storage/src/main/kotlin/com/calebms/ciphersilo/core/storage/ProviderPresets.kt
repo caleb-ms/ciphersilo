@@ -12,6 +12,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
  */
 object ProviderPresets {
     const val GCS_DEFAULT_ENDPOINT = "https://storage.googleapis.com"
+    const val GOOGLE_DRIVE_API_BASE_URL = "https://www.googleapis.com"
+    const val GOOGLE_DRIVE_SCOPE_APPDATA = "https://www.googleapis.com/auth/drive.appdata"
+    const val GOOGLE_DRIVE_SPACE_APPDATA = "appDataFolder"
     private val B2_REGION_REGEX = Regex("s3\\.([a-z0-9-]+)\\.backblazeb2\\.com", RegexOption.IGNORE_CASE)
 
     fun cloudflareR2(
@@ -105,6 +108,32 @@ object ProviderPresets {
             credentials = StorageCredentials(
                 accessKeyId = username.trim(),
                 secretAccessKey = password
+            )
+        )
+    }
+
+    fun googleDrive(
+        clientId: String,
+        accessToken: String,
+        refreshToken: String,
+        space: String = GOOGLE_DRIVE_SPACE_APPDATA,
+        apiBaseUrl: String = GOOGLE_DRIVE_API_BASE_URL,
+        accountLabel: String = "google-drive",
+        clientSecret: String? = null
+    ): BucketConfig {
+        require(clientId.isNotBlank()) { "Google Drive OAuth clientId must not be blank" }
+        require(apiBaseUrl.isNotBlank()) { "Google Drive API base URL must not be blank" }
+        return BucketConfig(
+            preset = ProviderPreset.GOOGLE_DRIVE,
+            endpointUrl = apiBaseUrl.trim().trimEnd('/'),
+            bucketName = accountLabel.trim().ifEmpty { "google-drive" },
+            region = space.trim().ifEmpty { GOOGLE_DRIVE_SPACE_APPDATA },
+            addressingStyle = AddressingStyle.PATH_STYLE,
+            credentials = StorageCredentials(
+                accessKeyId = clientId.trim(),
+                secretAccessKey = refreshToken.trim(),
+                sessionToken = accessToken.trim(),
+                oauthClientSecret = clientSecret?.trim()?.takeIf { it.isNotEmpty() }
             )
         )
     }

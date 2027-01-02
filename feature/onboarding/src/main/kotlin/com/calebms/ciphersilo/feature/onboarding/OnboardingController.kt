@@ -49,6 +49,10 @@ data class OnboardingUiState(
     val addressingStyle: AddressingStyle = ProviderPreset.CLOUDFLARE_R2.defaultAddressingStyle,
     val accessKeyId: String = "",
     val secretAccessKey: String = "",
+    val googleDriveClientId: String = "",
+    val googleDriveClientSecret: String = "",
+    val googleDriveAccessToken: String = "",
+    val googleDriveRefreshToken: String = "",
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val errorActionHint: String? = null,
@@ -81,6 +85,9 @@ data class OnboardingUiState(
 ) {
     fun credentialManagerId(): String {
         val cleanBucket = bucketName.trim()
+        if (selectedPreset == ProviderPreset.GOOGLE_DRIVE) {
+            return "ciphersilo:${cleanBucket.ifEmpty { "google-drive" }}"
+        }
         if (selectedPreset == ProviderPreset.WEBDAV && cleanBucket.isEmpty()) {
             val normalized = if (endpointUrl.isBlank()) "" else OnboardingController.normalizeEndpointUrl(endpointUrl)
             val host = runCatching { java.net.URI(normalized).host }
@@ -100,7 +107,10 @@ class OnboardingController(
         (0 until 24).shuffled(Random.Default).take(3).sorted()
     },
     private val clockEpochMs: () -> Long = System::currentTimeMillis,
-    private val allowInsecureWebDavHttp: Boolean = false
+    private val allowInsecureWebDavHttp: Boolean = false,
+    private val googleDriveAuthBridge: GoogleDriveAuthBridge? = null,
+    private val defaultGoogleDriveClientId: String = "",
+    private val defaultGoogleDriveClientSecret: String = ""
 ) {
     private val _state = MutableStateFlow(OnboardingUiState())
     val state: StateFlow<OnboardingUiState> = _state.asStateFlow()
@@ -147,6 +157,11 @@ class OnboardingController(
                     newEndpoint = ""
                     newOverride = false
                 }
+                ProviderPreset.GOOGLE_DRIVE -> {
+                    newRegion = "appDataFolder"
+                    newEndpoint = GOOGLE_DRIVE_DEFAULT_API_BASE_URL
+                    newOverride = false
+                }
                 ProviderPreset.CUSTOM_S3 -> {
                     newRegion = preset.defaultRegion
                     newEndpoint = ""
@@ -157,6 +172,17 @@ class OnboardingController(
                 selectedPreset = preset,
                 region = newRegion,
                 endpointUrl = newEndpoint,
+                bucketName = if (preset == ProviderPreset.GOOGLE_DRIVE) "google-drive" else current.bucketName,
+                googleDriveClientId = if (preset == ProviderPreset.GOOGLE_DRIVE) {
+                    current.googleDriveClientId.ifBlank { defaultGoogleDriveClientId }
+                } else {
+                    current.googleDriveClientId
+                },
+                googleDriveClientSecret = if (preset == ProviderPreset.GOOGLE_DRIVE) {
+                    current.googleDriveClientSecret.ifBlank { defaultGoogleDriveClientSecret }
+                } else {
+                    current.googleDriveClientSecret
+                },
                 useCustomEndpointOverride = newOverride,
                 addressingStyle = preset.defaultAddressingStyle,
                 step = OnboardingStep.PROVIDER_GUIDE,
@@ -279,6 +305,9 @@ class OnboardingController(
                 ProviderPreset.WEBDAV -> {
                     nextRegion = "webdav"
                 }
+                ProviderPreset.GOOGLE_DRIVE -> {
+                    nextRegion = "appDataFolder"
+                }
                 ProviderPreset.CUSTOM_S3 -> Unit
             }
 
@@ -294,6 +323,91 @@ class OnboardingController(
                 errorActionHint = null,
                 errorDiagnosticDetail = null
             )
+        }
+    }
+
+    fun updateGoogleDriveClientId(value: String) {
+        _state.update {
+            it.copy(
+                googleDriveClientId = value,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
+            )
+        }
+    }
+
+    fun updateGoogleDriveClientSecret(value: String) {
+        _state.update {
+            it.copy(
+                googleDriveClientSecret = value,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
+            )
+        }
+    }
+
+    suspend fun signInWithGoogleDrive() {
+        val current = _state.value
+        val clientId = current.googleDriveClientId.trim().ifEmpty { defaultGoogleDriveClientId.trim() }
+        val clientSecret = current.googleDriveClientSecret.trim()
+            .ifEmpty { defaultGoogleDriveClientSecret.trim() }
+            .takeIf { it.isNotEmpty() }
+        if (clientId.isEmpty()) {
+            _state.update {
+                it.copy(
+                    errorMessage = "Google OAuth Client ID is required.",
+                    errorActionHint = "Enter your Desktop OAuth 2.0 Client ID from Google Cloud Console (see docs/GOOGLE_DRIVE_SETUP.md)."
+                )
+            }
+            return
+        }
+        val bridge = googleDriveAuthBridge ?: run {
+            _state.update {
+                it.copy(errorMessage = "Google Drive browser sign-in is unavailable on this build.")
+            }
+            return
+        }
+        _state.update {
+            it.copy(
+                isLoading = true,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null,
+                infoMessage = null
+            )
+        }
+        when (val res = bridge.signInWithBrowser(clientId, clientSecret)) {
+            is CipherSiloResult.Success -> {
+                val auth = res.value
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        googleDriveClientId = auth.clientId,
+                        googleDriveClientSecret = auth.clientSecret ?: clientSecret.orEmpty(),
+                        googleDriveAccessToken = auth.accessToken,
+                        googleDriveRefreshToken = auth.refreshToken,
+                        accessKeyId = auth.clientId,
+                        secretAccessKey = auth.refreshToken,
+                        endpointUrl = GOOGLE_DRIVE_DEFAULT_API_BASE_URL,
+                        region = "appDataFolder",
+                        bucketName = "google-drive"
+                    )
+                }
+                probeConnection()
+            }
+            is CipherSiloResult.Failure -> {
+                val (msg, hint, diag) = mapUserError(res.error, current, "appDataFolder")
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = msg,
+                        errorActionHint = hint,
+                        errorDiagnosticDetail = diag
+                    )
+                }
+            }
         }
     }
 
@@ -319,6 +433,7 @@ class OnboardingController(
                 ProviderPreset.AWS_S3 -> "Please fill in Region, Bucket Name, Access Key ID, and Secret Access Key."
                 ProviderPreset.GCS -> "Please fill in Bucket Name, HMAC Access Key, and HMAC Secret."
                 ProviderPreset.WEBDAV -> "Please fill in WebDAV URL, Username, and App Password."
+                ProviderPreset.GOOGLE_DRIVE -> "Sign in with Google to connect Google Drive."
                 ProviderPreset.CUSTOM_S3 -> "Please fill in Endpoint URL, Bucket Name, Access Key ID, and Secret Access Key."
             }
             _state.update {
@@ -676,6 +791,11 @@ class OnboardingController(
         _state.update {
             it.copy(
                 step = OnboardingStep.COMPLETE,
+                accessKeyId = "",
+                secretAccessKey = "",
+                googleDriveAccessToken = "",
+                googleDriveRefreshToken = "",
+                googleDriveClientSecret = "",
                 passphrase = "",
                 confirmPassphrase = "",
                 generatedMnemonicWords = emptyList(),
@@ -690,6 +810,27 @@ class OnboardingController(
     }
 
     private fun buildBucketConfig(state: OnboardingUiState): BucketConfig? {
+        if (state.selectedPreset == ProviderPreset.GOOGLE_DRIVE) {
+            val clientId = state.googleDriveClientId.trim().ifEmpty { state.accessKeyId.trim() }
+            val access = state.googleDriveAccessToken.trim()
+            val refresh = state.googleDriveRefreshToken.trim().ifEmpty { state.secretAccessKey.trim() }
+            if (clientId.isEmpty() || (access.isEmpty() && refresh.isEmpty())) {
+                return null
+            }
+            return BucketConfig(
+                preset = ProviderPreset.GOOGLE_DRIVE,
+                endpointUrl = GOOGLE_DRIVE_DEFAULT_API_BASE_URL,
+                bucketName = state.bucketName.trim().ifEmpty { "google-drive" },
+                region = "appDataFolder",
+                addressingStyle = AddressingStyle.PATH_STYLE,
+                credentials = StorageCredentials(
+                    accessKeyId = clientId,
+                    secretAccessKey = refresh,
+                    sessionToken = access.takeIf { it.isNotEmpty() },
+                    oauthClientSecret = state.googleDriveClientSecret.trim().takeIf { it.isNotEmpty() }
+                )
+            )
+        }
         val rawEndpoint = when {
             state.selectedPreset == ProviderPreset.CLOUDFLARE_R2 &&
                 !state.useCustomEndpointOverride &&
@@ -857,6 +998,22 @@ class OnboardingController(
                 },
                 diagnostic
             )
+            state.selectedPreset == ProviderPreset.GOOGLE_DRIVE &&
+                (error is CipherSiloError.NetworkError.Offline ||
+                    code == "UnknownHostException" ||
+                    code == "ConnectException" ||
+                    error.cause is java.net.UnknownHostException ||
+                    error.message.contains("Unable to resolve host", ignoreCase = true)) -> Triple(
+                "Couldn't reach Google to finish sign-in (DNS/network lookup failed).",
+                "Check your connection and try again.",
+                diagnostic
+            )
+            state.selectedPreset == ProviderPreset.GOOGLE_DRIVE &&
+                error is CipherSiloError.NetworkError.Timeout -> Triple(
+                "Timed out contacting Google to finish sign-in.",
+                "Check your connection and tap Sign in with Google again.",
+                diagnostic
+            )
             error is CipherSiloError.NetworkError.Offline || code == "UnknownHostException" -> Triple(
                 "Could not reach the endpoint URL.",
                 "Check your internet connection and verify the endpoint URL format.",
@@ -883,6 +1040,7 @@ class OnboardingController(
 
     companion object {
         const val GCS_DEFAULT_ENDPOINT = "https://storage.googleapis.com"
+        const val GOOGLE_DRIVE_DEFAULT_API_BASE_URL = "https://www.googleapis.com"
         private val BACKBLAZE_REGION_REGEX = Regex("""(?i)s3\.([a-z0-9-]+)\.backblazeb2\.com""")
         private val R2_URL_ACCOUNT_REGEX = Regex("""(?i)^https?://([a-z0-9-]+)\.r2\.cloudflarestorage\.com/?.*$""")
         private val R2_ACCOUNT_ID_REGEX = Regex("^[0-9a-fA-F]{32}$")

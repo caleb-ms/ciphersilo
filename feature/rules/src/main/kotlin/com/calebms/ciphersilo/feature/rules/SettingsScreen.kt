@@ -141,6 +141,7 @@ fun SettingsScreen(
     val backfillProgress by controller.backfillProgressText.collectAsState()
 
     var showRotateDialog by remember { mutableStateOf(false) }
+    var showDisconnectDialog by remember { mutableStateOf(false) }
     var showCreditsDialog by remember { mutableStateOf(false) }
     var selectedDevice by remember { mutableStateOf<DeviceProfile?>(null) }
     var devicePendingRemoval by remember { mutableStateOf<DeviceProfile?>(null) }
@@ -727,6 +728,49 @@ fun SettingsScreen(
                     )
                 }
             }
+            Spacer(Modifier.height(4.dp))
+            OutlinedButton(
+                onClick = { showDisconnectDialog = true },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f))
+            ) {
+                Text("Disconnect Bucket")
+            }
+        }
+
+        if (showDisconnectDialog) {
+            AlertDialog(
+                onDismissRequest = { showDisconnectDialog = false },
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                title = { Text("Disconnect ${bucketPreset.displayName}?") },
+                text = {
+                    Text(
+                        if (bucketPreset == ProviderPreset.GOOGLE_DRIVE) {
+                            "This revokes and clears your local Google Drive OAuth tokens and local index on this device. Your encrypted cloud vault in app data is NOT deleted."
+                        } else {
+                            "This clears your saved credentials and local index on this device. Your encrypted cloud backup is NOT deleted."
+                        }
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showDisconnectDialog = false
+                            scope.launch { controller.disconnectBucket() }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    ) {
+                        Text("Disconnect")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDisconnectDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
+            )
         }
 
         // Connected Devices Card
@@ -1246,6 +1290,7 @@ private fun SettingsProviderBadge(preset: ProviderPreset) {
         ProviderPreset.BACKBLAZE_B2 -> R.drawable.ic_provider_backblaze_b2 to Color(0xFFE21E29).copy(alpha = 0.14f)
         ProviderPreset.GCS -> R.drawable.ic_provider_gcs to Color(0xFF4285F4).copy(alpha = 0.14f)
         ProviderPreset.WEBDAV -> R.drawable.ic_provider_webdav to Color(0xFF0082C9).copy(alpha = 0.14f)
+        ProviderPreset.GOOGLE_DRIVE -> R.drawable.ic_provider_google_drive to Color(0xFF0F9D58).copy(alpha = 0.14f)
         ProviderPreset.CUSTOM_S3 -> R.drawable.ic_provider_custom_s3 to MaterialTheme.colorScheme.primaryContainer
     }
     Box(

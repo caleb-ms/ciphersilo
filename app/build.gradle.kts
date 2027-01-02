@@ -18,6 +18,26 @@ android {
         versionName = "1.0.1"
         manifestPlaceholders["appName"] = "CipherSilo"
 
+        val googleDriveClientId = (
+            (project.findProperty("GOOGLE_DRIVE_CLIENT_ID") as? String)
+                ?: System.getenv("GOOGLE_DRIVE_CLIENT_ID")
+                ?: ""
+            )
+            .trim()
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        buildConfigField("String", "GOOGLE_DRIVE_CLIENT_ID", "\"$googleDriveClientId\"")
+
+        val googleDriveClientSecret = (
+            (project.findProperty("GOOGLE_DRIVE_CLIENT_SECRET") as? String)
+                ?: System.getenv("GOOGLE_DRIVE_CLIENT_SECRET")
+                ?: ""
+            )
+            .trim()
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        buildConfigField("String", "GOOGLE_DRIVE_CLIENT_SECRET", "\"$googleDriveClientSecret\"")
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

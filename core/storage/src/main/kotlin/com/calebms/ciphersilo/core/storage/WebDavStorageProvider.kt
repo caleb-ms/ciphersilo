@@ -14,7 +14,6 @@ import com.calebms.ciphersilo.core.model.StorageOpType
 import com.calebms.ciphersilo.core.model.StorageProvider
 import com.calebms.ciphersilo.core.model.UsageLedgerEvent
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -67,7 +66,7 @@ class WebDavStorageProvider(
     private val clock: () -> Instant = Instant::now,
     private val sourceTag: String = "webdav",
     private val retryPolicy: S3RetryPolicy = S3RetryPolicy(),
-    private val sleep: suspend (Long) -> Unit = { delay(it) },
+    private val sleep: (suspend (Long) -> Unit)? = null,
     private val randomUnit: () -> Double = { Random.nextDouble() }
 ) : StorageProvider {
 

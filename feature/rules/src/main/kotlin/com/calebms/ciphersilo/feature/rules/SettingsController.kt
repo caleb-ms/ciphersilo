@@ -27,6 +27,7 @@ interface SettingsGateway {
     fun bucketSummary(): String
     suspend fun changePassphrase(newPassphrase: CharArray): CipherSiloResult<Unit>
     suspend fun lockVaultNow()
+    suspend fun disconnectBucket() {}
     fun exportRedactedUsageReport(summary: UsageSummary): String
     fun clearThumbnailCache() {}
     suspend fun backfillMissingThumbnails(
@@ -157,6 +158,10 @@ class SettingsController(
     suspend fun lockNow() {
         settingsGateway.lockVaultNow()
         _statusMessage.value = "Vault locked."
+    }
+
+    suspend fun disconnectBucket() {
+        settingsGateway.disconnectBucket()
     }
 
     suspend fun rebuildLocalIndex() {

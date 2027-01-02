@@ -30,6 +30,11 @@ enum class ProviderPreset(
         defaultRegion = "webdav",
         defaultAddressingStyle = AddressingStyle.PATH_STYLE
     ),
+    GOOGLE_DRIVE(
+        displayName = "Google Drive",
+        defaultRegion = "appDataFolder",
+        defaultAddressingStyle = AddressingStyle.PATH_STYLE
+    ),
     CUSTOM_S3(
         displayName = "Custom S3 / MinIO",
         defaultRegion = "us-east-1",
@@ -37,6 +42,7 @@ enum class ProviderPreset(
     );
 
     val isWebDav: Boolean get() = this == WEBDAV
+    val isGoogleDrive: Boolean get() = this == GOOGLE_DRIVE
 }
 
 enum class AddressingStyle {
@@ -50,10 +56,11 @@ enum class AddressingStyle {
 data class StorageCredentials(
     val accessKeyId: String,
     val secretAccessKey: String,
-    val sessionToken: String? = null
+    val sessionToken: String? = null,
+    val oauthClientSecret: String? = null
 ) {
     override fun toString(): String =
-        "StorageCredentials(accessKeyId=<redacted>, secretAccessKey=<redacted>, hasSessionToken=${sessionToken != null})"
+        "StorageCredentials(accessKeyId=<redacted>, secretAccessKey=<redacted>, hasSessionToken=${sessionToken != null}, hasOAuthClientSecret=${!oauthClientSecret.isNullOrBlank()})"
 }
 
 data class BucketConfig(
@@ -66,6 +73,9 @@ data class BucketConfig(
 ) {
     /** Deterministic Credential Manager identifier per Blueprint Section 5.3. */
     fun credentialManagerId(): String {
+        if (preset == ProviderPreset.GOOGLE_DRIVE) {
+            return "ciphersilo:${bucketName.ifBlank { "google-drive" }}"
+        }
         if (preset == ProviderPreset.WEBDAV && bucketName.isBlank()) {
             val host = runCatching { java.net.URI(endpointUrl).host }
                 .getOrNull()
