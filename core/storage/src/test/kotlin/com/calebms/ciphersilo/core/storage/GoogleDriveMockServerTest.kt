@@ -5,17 +5,23 @@ import com.calebms.ciphersilo.core.model.CipherSiloError
 import com.calebms.ciphersilo.core.model.CipherSiloResult
 import com.calebms.ciphersilo.core.model.UsageLedgerEvent
 import kotlinx.coroutines.test.runTest
+import okhttp3.Dns
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.ByteArrayInputStream
+import java.net.InetAddress
+import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicInteger
 
 class GoogleDriveMockServerTest {
     private lateinit var server: MockWebServer
@@ -261,5 +267,100 @@ class GoogleDriveMockServerTest {
         val quotaErr = provider.listObjects().errorOrNull()
         assertTrue(quotaErr is CipherSiloError.StorageError.InsufficientRemoteStorage)
         assertEquals(4, server.requestCount)
+    }
+
+    @Test
+    fun tokenExchangeRetriesTransientDnsFailureThenSucceeds() = runTest {
+        val dnsAttempts = AtomicInteger(0)
+        val flakyDns = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                if (dnsAttempts.incrementAndGet() <= 2) {
+                    throw UnknownHostException("Unable to resolve host \"oauth2.googleapis.com\"")
+                }
+                return listOf(InetAddress.getByName("127.0.0.1"))
+            }
+        }
+        val httpClient = OkHttpClient.Builder().dns(flakyDns).build()
+        val tokenSleeps = mutableListOf<Long>()
+        val tokenClient = OkHttpGoogleDriveTokenClient(
+            baseHttpClient = httpClient,
+            tokenEndpoint = "http://oauth2.test.local:${server.port}/token",
+            retryPolicy = S3RetryPolicy(maxAttempts = 4, baseDelayMs = 1_000L, maxDelayMs = 4_000L, jitterFraction = 0.0),
+            sleep = { ms -> tokenSleeps.add(ms) },
+            randomUnit = { 0.5 }
+        )
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"access_token":"ya29.recovered","refresh_token":"1//recovered","expires_in":3600}"""
+            )
+        )
+
+        val result = tokenClient.exchangeAuthorizationCode(
+            clientId = "cid",
+            code = "auth-code",
+            codeVerifier = "verifier",
+            redirectUri = "http://127.0.0.1:45678/callback"
+        )
+        assertTrue("Expected success after transient DNS retries, got $result", result is CipherSiloResult.Success)
+        val tokens = (result as CipherSiloResult.Success).value
+        assertEquals("ya29.recovered", tokens.accessToken)
+        assertEquals("1//recovered", tokens.refreshToken)
+        assertEquals(3, dnsAttempts.get())
+        assertEquals(listOf(1_000L, 2_000L), tokenSleeps)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun tokenRefreshRetries503FailsFastOn400_401_403AndRedactsExhaustedDnsError() = runTest {
+        val tokenSleeps = mutableListOf<Long>()
+        val tokenClient = OkHttpGoogleDriveTokenClient(
+            tokenEndpoint = server.url("/token").toString(),
+            retryPolicy = S3RetryPolicy(maxAttempts = 4, baseDelayMs = 1_000L, maxDelayMs = 4_000L, jitterFraction = 0.0),
+            sleep = { ms -> tokenSleeps.add(ms) },
+            randomUnit = { 0.5 }
+        )
+
+        // 503 -> 200 retries once and succeeds
+        server.enqueue(MockResponse().setResponseCode(503))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"access_token":"ya29.refreshed","expires_in":3600}"""
+            )
+        )
+        val okRes = tokenClient.refreshAccessToken("cid", "rt")
+        assertTrue(okRes is CipherSiloResult.Success)
+        assertEquals("ya29.refreshed", (okRes as CipherSiloResult.Success).value.accessToken)
+        assertEquals(listOf(1_000L), tokenSleeps)
+
+        // 400 invalid_grant, 401, and 403 must fail fast on attempt 1 (zero extra sleeps)
+        tokenSleeps.clear()
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"invalid_grant","error_description":"Expired"}"""))
+        assertTrue(tokenClient.refreshAccessToken("cid", "rt").errorOrNull() is CipherSiloError.AuthError.InvalidCredentials)
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"unauthorized"}"""))
+        assertTrue(tokenClient.refreshAccessToken("cid", "rt").errorOrNull() is CipherSiloError.AuthError.InvalidCredentials)
+        server.enqueue(MockResponse().setResponseCode(403).setBody("""{"error":"access_denied"}"""))
+        assertTrue(tokenClient.refreshAccessToken("cid", "rt").errorOrNull() is CipherSiloError.AuthError.AccessDenied)
+        assertTrue("400/401/403 must not retry", tokenSleeps.isEmpty())
+
+        // Always-failing DNS exhausts retries and returns actionable message without raw exception text
+        val deadDns = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                throw UnknownHostException("Unable to resolve host \"oauth2.googleapis.com\"")
+            }
+        }
+        val deadSleeps = mutableListOf<Long>()
+        val deadClient = OkHttpGoogleDriveTokenClient(
+            baseHttpClient = OkHttpClient.Builder().dns(deadDns).build(),
+            tokenEndpoint = "http://oauth2.test.local:${server.port}/token",
+            retryPolicy = S3RetryPolicy(maxAttempts = 4, baseDelayMs = 1_000L, maxDelayMs = 4_000L, jitterFraction = 0.0),
+            sleep = { ms -> deadSleeps.add(ms) },
+            randomUnit = { 0.5 }
+        )
+        val dnsErr = deadClient.exchangeAuthorizationCode("cid", "code", "ver", "http://127.0.0.1/cb").errorOrNull()
+        assertTrue(dnsErr is CipherSiloError.NetworkError.Offline)
+        assertEquals(listOf(1_000L, 2_000L, 4_000L), deadSleeps)
+        assertFalse(dnsErr!!.message.contains("Unable to resolve host", ignoreCase = true))
+        assertTrue(dnsErr.message.contains("DNS/network lookup failed", ignoreCase = true))
     }
 }

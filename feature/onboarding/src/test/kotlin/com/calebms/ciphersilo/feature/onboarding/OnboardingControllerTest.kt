@@ -497,4 +497,34 @@ class OnboardingControllerTest {
         assertEquals("ya29.test-access", probed.credentials.sessionToken)
         assertEquals("ciphersilo:google-drive", probed.credentialManagerId())
     }
+
+    @Test
+    fun googleDriveDnsFailureShowsActionableMessageWithoutRawException() = runTest {
+        val gateway = FakeGateway(
+            probeResult = CipherSiloResult.Success(ConnectionProbeResult(true, existingVaultDetected = false))
+        )
+        val failingBridge = object : GoogleDriveAuthBridge {
+            override suspend fun signInWithBrowser(clientId: String): CipherSiloResult<GoogleDriveAuthResult> =
+                CipherSiloResult.Failure(
+                    CipherSiloError.NetworkError.Offline(
+                        message = "Unable to resolve host \"oauth2.googleapis.com\": No address associated with hostname",
+                        diagnosticCode = "UnknownHostException"
+                    )
+                )
+        }
+        val controller = OnboardingController(
+            gateway = gateway,
+            googleDriveAuthBridge = failingBridge,
+            defaultGoogleDriveClientId = "12345.apps.googleusercontent.com"
+        )
+        controller.selectProvider(ProviderPreset.GOOGLE_DRIVE)
+        controller.proceedToCredentials()
+        controller.signInWithGoogleDrive()
+
+        val msg = controller.state.value.errorMessage.orEmpty()
+        assertFalse("Must not leak raw UnknownHostException text", msg.contains("Unable to resolve host", ignoreCase = true))
+        assertEquals("Couldn't reach Google to finish sign-in (DNS/network lookup failed).", msg)
+        assertEquals("Check your connection and try again.", controller.state.value.errorActionHint)
+        assertEquals("Code: UnknownHostException · Region: appDataFolder", controller.state.value.errorDiagnosticDetail)
+    }
 }

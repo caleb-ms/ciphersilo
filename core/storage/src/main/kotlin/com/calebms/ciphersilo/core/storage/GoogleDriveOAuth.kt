@@ -2,6 +2,7 @@ package com.calebms.ciphersilo.core.storage
 
 import com.calebms.ciphersilo.core.model.CipherSiloError
 import com.calebms.ciphersilo.core.model.CipherSiloResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -13,15 +14,21 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedReader
 import java.io.Closeable
+import java.io.IOException
 import java.io.InputStreamReader
+import java.net.ConnectException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import kotlin.random.Random
 
 /**
  * Scope/space configuration for [GoogleDriveStorageProvider].
@@ -338,7 +345,15 @@ private data class GoogleOAuthErrorDto(
 class OkHttpGoogleDriveTokenClient(
     baseHttpClient: OkHttpClient? = null,
     private val tokenEndpoint: String = GoogleDriveOAuthHelper.DEFAULT_TOKEN_ENDPOINT,
-    private val revokeEndpoint: String = GoogleDriveOAuthHelper.DEFAULT_REVOKE_ENDPOINT
+    private val revokeEndpoint: String = GoogleDriveOAuthHelper.DEFAULT_REVOKE_ENDPOINT,
+    private val retryPolicy: S3RetryPolicy = S3RetryPolicy(
+        maxAttempts = 4,
+        baseDelayMs = 1_000L,
+        maxDelayMs = 4_000L,
+        jitterFraction = 0.2
+    ),
+    private val sleep: (suspend (Long) -> Unit)? = null,
+    private val randomUnit: () -> Double = { Random.nextDouble() }
 ) : GoogleDriveTokenClient {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -390,17 +405,22 @@ class OkHttpGoogleDriveTokenClient(
         }
     }
 
-    private fun postTokenRequest(
+    private suspend fun postTokenRequest(
         formBody: FormBody,
         secrets: Array<String?>
-    ): CipherSiloResult<GoogleOAuthTokens> {
+    ): CipherSiloResult<GoogleOAuthTokens> = executeWithS3Retry(
+        policy = retryPolicy,
+        sleep = sleep,
+        randomUnit = randomUnit
+    ) {
         val request = Request.Builder()
             .url(tokenEndpoint)
             .post(formBody)
             .build()
-        return try {
+        try {
             client.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
+                val retryAfterMs = parseRetryAfterMs(response.header("Retry-After"))
                 if (!response.isSuccessful) {
                     val errDto = runCatching { json.decodeFromString<GoogleOAuthErrorDto>(raw) }.getOrNull()
                     val code = errDto?.error ?: "HTTP_${response.code}"
@@ -409,46 +429,119 @@ class OkHttpGoogleDriveTokenClient(
                             ?: "Google OAuth token request failed (HTTP ${response.code}).",
                         *secrets
                     )
-                    val mapped = if (response.code == 401 || code == "invalid_grant" || code == "invalid_client") {
-                        CipherSiloError.AuthError.InvalidCredentials(
-                            message = desc,
-                            diagnosticCode = code
-                        )
-                    } else {
-                        CipherSiloError.NetworkError.HttpFailure(
-                            statusCode = response.code,
-                            providerCode = code,
-                            message = desc
-                        )
+                    val mapped = when {
+                        response.code == 401 || code == "invalid_grant" || code == "invalid_client" ->
+                            CipherSiloError.AuthError.InvalidCredentials(
+                                message = desc,
+                                diagnosticCode = code
+                            )
+                        response.code == 403 ->
+                            CipherSiloError.AuthError.AccessDenied(
+                                message = desc,
+                                diagnosticCode = code
+                            )
+                        else ->
+                            CipherSiloError.NetworkError.HttpFailure(
+                                statusCode = response.code,
+                                providerCode = code,
+                                message = desc
+                            )
                     }
-                    return@use CipherSiloResult.Failure(mapped)
+                    return@use S3RetryAttempt(CipherSiloResult.Failure(mapped), retryAfterMs = retryAfterMs)
                 }
                 val dto = json.decodeFromString<GoogleTokenResponseDto>(raw)
                 if (dto.accessToken.isBlank()) {
-                    return@use CipherSiloResult.Failure(
-                        CipherSiloError.AuthError.InvalidCredentials(
-                            message = "Google OAuth response was missing an access token.",
-                            diagnosticCode = "MISSING_ACCESS_TOKEN"
+                    return@use S3RetryAttempt(
+                        CipherSiloResult.Failure(
+                            CipherSiloError.AuthError.InvalidCredentials(
+                                message = "Google OAuth response was missing an access token.",
+                                diagnosticCode = "MISSING_ACCESS_TOKEN"
+                            )
                         )
                     )
                 }
-                CipherSiloResult.Success(
-                    GoogleOAuthTokens(
-                        accessToken = dto.accessToken,
-                        refreshToken = dto.refreshToken?.takeIf { it.isNotBlank() },
-                        expiresInSeconds = dto.expiresIn,
-                        scope = dto.scope
+                S3RetryAttempt(
+                    CipherSiloResult.Success(
+                        GoogleOAuthTokens(
+                            accessToken = dto.accessToken,
+                            refreshToken = dto.refreshToken?.takeIf { it.isNotBlank() },
+                            expiresInSeconds = dto.expiresIn,
+                            scope = dto.scope
+                        )
                     )
                 )
             }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (uhe: UnknownHostException) {
+            S3RetryAttempt(
+                CipherSiloResult.Failure(
+                    CipherSiloError.NetworkError.Offline(
+                        message = "Couldn't reach Google to finish sign-in (DNS/network lookup failed). Check your connection and try again.",
+                        diagnosticCode = "UnknownHostException"
+                    )
+                )
+            )
+        } catch (ce: ConnectException) {
+            S3RetryAttempt(
+                CipherSiloResult.Failure(
+                    CipherSiloError.NetworkError.Offline(
+                        message = "Couldn't connect to Google to finish sign-in. Check your connection and try again.",
+                        diagnosticCode = "ConnectException"
+                    )
+                )
+            )
+        } catch (ste: SocketTimeoutException) {
+            S3RetryAttempt(
+                CipherSiloResult.Failure(
+                    CipherSiloError.NetworkError.Timeout(
+                        message = "Timed out contacting Google to finish sign-in. Check your connection and try again.",
+                        cause = ste
+                    )
+                )
+            )
+        } catch (ssl: SSLHandshakeException) {
+            S3RetryAttempt(
+                CipherSiloResult.Failure(
+                    CipherSiloError.NetworkError.TlsHandshakeFailure(
+                        message = "TLS handshake failed while contacting Google.",
+                        cause = ssl,
+                        diagnosticCode = "SSLHandshakeException"
+                    )
+                )
+            )
+        } catch (ssl: SSLException) {
+            S3RetryAttempt(
+                CipherSiloResult.Failure(
+                    CipherSiloError.NetworkError.TlsHandshakeFailure(
+                        message = "TLS handshake failed while contacting Google.",
+                        cause = ssl,
+                        diagnosticCode = ssl.javaClass.simpleName
+                    )
+                )
+            )
+        } catch (io: IOException) {
+            S3RetryAttempt(
+                CipherSiloResult.Failure(
+                    CipherSiloError.StorageError.IoFailure(
+                        GoogleDriveOAuthHelper.redactTokens(
+                            io.message ?: "Unable to reach Google OAuth token endpoint.",
+                            *secrets
+                        ),
+                        io
+                    )
+                )
+            )
         } catch (t: Throwable) {
-            CipherSiloResult.Failure(
-                CipherSiloError.StorageError.IoFailure(
-                    GoogleDriveOAuthHelper.redactTokens(
-                        t.message ?: "Unable to reach Google OAuth token endpoint.",
-                        *secrets
-                    ),
-                    t
+            S3RetryAttempt(
+                CipherSiloResult.Failure(
+                    CipherSiloError.StorageError.IoFailure(
+                        GoogleDriveOAuthHelper.redactTokens(
+                            t.message ?: "Unable to reach Google OAuth token endpoint.",
+                            *secrets
+                        ),
+                        t
+                    )
                 )
             )
         }

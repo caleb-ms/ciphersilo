@@ -974,6 +974,22 @@ class OnboardingController(
                 },
                 diagnostic
             )
+            state.selectedPreset == ProviderPreset.GOOGLE_DRIVE &&
+                (error is CipherSiloError.NetworkError.Offline ||
+                    code == "UnknownHostException" ||
+                    code == "ConnectException" ||
+                    error.cause is java.net.UnknownHostException ||
+                    error.message.contains("Unable to resolve host", ignoreCase = true)) -> Triple(
+                "Couldn't reach Google to finish sign-in (DNS/network lookup failed).",
+                "Check your connection and try again.",
+                diagnostic
+            )
+            state.selectedPreset == ProviderPreset.GOOGLE_DRIVE &&
+                error is CipherSiloError.NetworkError.Timeout -> Triple(
+                "Timed out contacting Google to finish sign-in.",
+                "Check your connection and tap Sign in with Google again.",
+                diagnostic
+            )
             error is CipherSiloError.NetworkError.Offline || code == "UnknownHostException" -> Triple(
                 "Could not reach the endpoint URL.",
                 "Check your internet connection and verify the endpoint URL format.",
