@@ -50,6 +50,7 @@ data class OnboardingUiState(
     val accessKeyId: String = "",
     val secretAccessKey: String = "",
     val googleDriveClientId: String = "",
+    val googleDriveClientSecret: String = "",
     val googleDriveAccessToken: String = "",
     val googleDriveRefreshToken: String = "",
     val isLoading: Boolean = false,
@@ -108,7 +109,8 @@ class OnboardingController(
     private val clockEpochMs: () -> Long = System::currentTimeMillis,
     private val allowInsecureWebDavHttp: Boolean = false,
     private val googleDriveAuthBridge: GoogleDriveAuthBridge? = null,
-    private val defaultGoogleDriveClientId: String = ""
+    private val defaultGoogleDriveClientId: String = "",
+    private val defaultGoogleDriveClientSecret: String = ""
 ) {
     private val _state = MutableStateFlow(OnboardingUiState())
     val state: StateFlow<OnboardingUiState> = _state.asStateFlow()
@@ -175,6 +177,11 @@ class OnboardingController(
                     current.googleDriveClientId.ifBlank { defaultGoogleDriveClientId }
                 } else {
                     current.googleDriveClientId
+                },
+                googleDriveClientSecret = if (preset == ProviderPreset.GOOGLE_DRIVE) {
+                    current.googleDriveClientSecret.ifBlank { defaultGoogleDriveClientSecret }
+                } else {
+                    current.googleDriveClientSecret
                 },
                 useCustomEndpointOverride = newOverride,
                 addressingStyle = preset.defaultAddressingStyle,
@@ -330,9 +337,23 @@ class OnboardingController(
         }
     }
 
+    fun updateGoogleDriveClientSecret(value: String) {
+        _state.update {
+            it.copy(
+                googleDriveClientSecret = value,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
+            )
+        }
+    }
+
     suspend fun signInWithGoogleDrive() {
         val current = _state.value
         val clientId = current.googleDriveClientId.trim().ifEmpty { defaultGoogleDriveClientId.trim() }
+        val clientSecret = current.googleDriveClientSecret.trim()
+            .ifEmpty { defaultGoogleDriveClientSecret.trim() }
+            .takeIf { it.isNotEmpty() }
         if (clientId.isEmpty()) {
             _state.update {
                 it.copy(
@@ -357,13 +378,14 @@ class OnboardingController(
                 infoMessage = null
             )
         }
-        when (val res = bridge.signInWithBrowser(clientId)) {
+        when (val res = bridge.signInWithBrowser(clientId, clientSecret)) {
             is CipherSiloResult.Success -> {
                 val auth = res.value
                 _state.update {
                     it.copy(
                         isLoading = false,
                         googleDriveClientId = auth.clientId,
+                        googleDriveClientSecret = auth.clientSecret ?: clientSecret.orEmpty(),
                         googleDriveAccessToken = auth.accessToken,
                         googleDriveRefreshToken = auth.refreshToken,
                         accessKeyId = auth.clientId,
@@ -773,6 +795,7 @@ class OnboardingController(
                 secretAccessKey = "",
                 googleDriveAccessToken = "",
                 googleDriveRefreshToken = "",
+                googleDriveClientSecret = "",
                 passphrase = "",
                 confirmPassphrase = "",
                 generatedMnemonicWords = emptyList(),
@@ -803,7 +826,8 @@ class OnboardingController(
                 credentials = StorageCredentials(
                     accessKeyId = clientId,
                     secretAccessKey = refresh,
-                    sessionToken = access.takeIf { it.isNotEmpty() }
+                    sessionToken = access.takeIf { it.isNotEmpty() },
+                    oauthClientSecret = state.googleDriveClientSecret.trim().takeIf { it.isNotEmpty() }
                 )
             )
         }

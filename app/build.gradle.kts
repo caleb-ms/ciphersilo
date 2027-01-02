@@ -28,6 +28,16 @@ android {
             .replace("\"", "\\\"")
         buildConfigField("String", "GOOGLE_DRIVE_CLIENT_ID", "\"$googleDriveClientId\"")
 
+        val googleDriveClientSecret = (
+            (project.findProperty("GOOGLE_DRIVE_CLIENT_SECRET") as? String)
+                ?: System.getenv("GOOGLE_DRIVE_CLIENT_SECRET")
+                ?: ""
+            )
+            .trim()
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        buildConfigField("String", "GOOGLE_DRIVE_CLIENT_SECRET", "\"$googleDriveClientSecret\"")
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

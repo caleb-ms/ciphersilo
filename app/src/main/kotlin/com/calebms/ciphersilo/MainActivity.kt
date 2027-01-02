@@ -293,7 +293,8 @@ class MainActivity : FragmentActivity() {
                                         openExternalUrl(url, showSnackbar)
                                     }
                                 },
-                                defaultGoogleDriveClientId = BuildConfig.GOOGLE_DRIVE_CLIENT_ID
+                                defaultGoogleDriveClientId = BuildConfig.GOOGLE_DRIVE_CLIENT_ID,
+                                defaultGoogleDriveClientSecret = BuildConfig.GOOGLE_DRIVE_CLIENT_SECRET
                             )
                         }
                         Scaffold(

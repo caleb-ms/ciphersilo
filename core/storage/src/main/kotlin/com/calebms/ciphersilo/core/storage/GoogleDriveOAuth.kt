@@ -317,12 +317,14 @@ interface GoogleDriveTokenClient {
         clientId: String,
         code: String,
         codeVerifier: String,
-        redirectUri: String
+        redirectUri: String,
+        clientSecret: String? = null
     ): CipherSiloResult<GoogleOAuthTokens>
 
     suspend fun refreshAccessToken(
         clientId: String,
-        refreshToken: String
+        refreshToken: String,
+        clientSecret: String? = null
     ): CipherSiloResult<GoogleOAuthTokens>
 
     suspend fun revokeToken(token: String): CipherSiloResult<Unit>
@@ -367,28 +369,36 @@ class OkHttpGoogleDriveTokenClient(
         clientId: String,
         code: String,
         codeVerifier: String,
-        redirectUri: String
+        redirectUri: String,
+        clientSecret: String?
     ): CipherSiloResult<GoogleOAuthTokens> = withContext(Dispatchers.IO) {
-        val body = FormBody.Builder()
+        val cleanSecret = clientSecret?.trim()?.takeIf { it.isNotEmpty() }
+        val builder = FormBody.Builder()
             .add("client_id", clientId)
             .add("code", code)
             .add("code_verifier", codeVerifier)
             .add("redirect_uri", redirectUri)
             .add("grant_type", "authorization_code")
-            .build()
-        postTokenRequest(body, secrets = arrayOf(code, codeVerifier))
+        if (cleanSecret != null) {
+            builder.add("client_secret", cleanSecret)
+        }
+        postTokenRequest(builder.build(), secrets = arrayOf(code, codeVerifier, cleanSecret))
     }
 
     override suspend fun refreshAccessToken(
         clientId: String,
-        refreshToken: String
+        refreshToken: String,
+        clientSecret: String?
     ): CipherSiloResult<GoogleOAuthTokens> = withContext(Dispatchers.IO) {
-        val body = FormBody.Builder()
+        val cleanSecret = clientSecret?.trim()?.takeIf { it.isNotEmpty() }
+        val builder = FormBody.Builder()
             .add("client_id", clientId)
             .add("refresh_token", refreshToken)
             .add("grant_type", "refresh_token")
-            .build()
-        postTokenRequest(body, secrets = arrayOf(refreshToken))
+        if (cleanSecret != null) {
+            builder.add("client_secret", cleanSecret)
+        }
+        postTokenRequest(builder.build(), secrets = arrayOf(refreshToken, cleanSecret))
     }
 
     override suspend fun revokeToken(token: String): CipherSiloResult<Unit> = withContext(Dispatchers.IO) {

@@ -960,6 +960,7 @@ private fun CredentialsStep(
             var showClientId by rememberSaveable {
                 mutableStateOf(state.googleDriveClientId.isBlank())
             }
+            var showClientSecret by rememberSaveable { mutableStateOf(false) }
             TonalCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -991,6 +992,27 @@ private fun CredentialsStep(
                     onValueChange = { controller.updateGoogleDriveClientId(it) },
                     label = { Text("GOOGLE_DRIVE_CLIENT_ID") },
                     supportingText = { Text("Desktop OAuth 2.0 Client ID (<id>.apps.googleusercontent.com)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = state.googleDriveClientSecret,
+                    onValueChange = { controller.updateGoogleDriveClientSecret(it) },
+                    label = { Text("Client Secret (optional)") },
+                    supportingText = { Text("Required for Google Desktop app OAuth clients; stored encrypted in Keystore") },
+                    visualTransformation = if (showClientSecret) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { showClientSecret = !showClientSecret }) {
+                            Icon(
+                                imageVector = if (showClientSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showClientSecret) "Hide client secret" else "Show client secret"
+                            )
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )

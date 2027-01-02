@@ -16,16 +16,19 @@ CipherSilo connects to Google Drive using **OAuth 2.0 Authorization Code with PK
    https://www.googleapis.com/auth/drive.appdata
    ```
 4. Go to *APIs & Services → Credentials → Create Credentials → OAuth client ID*.
-   - Application type: **Desktop app** (supports RFC 8252 loopback redirects `http://127.0.0.1:<port>/callback` with PKCE and requires no client secret on device).
-5. Copy the generated Client ID (`<id>.apps.googleusercontent.com`) and either:
-   - Pass it at build time via Gradle property:
+   - Application type: **Desktop app** (supports RFC 8252 loopback redirects `http://127.0.0.1:<port>/callback` with PKCE).
+5. Copy the generated Client ID (`<id>.apps.googleusercontent.com`) and optional Client Secret (`GOCSPX-...` — Google requires `client_secret` during token exchange/refresh for Desktop app OAuth clients even when PKCE is enabled). You can supply them in any of three ways:
+   - Pass them at build time via Gradle properties:
      ```bash
-     ./gradlew assemblePlayDebug -PGOOGLE_DRIVE_CLIENT_ID=YOUR_CLIENT_ID.apps.googleusercontent.com
+     ./gradlew assemblePlayDebug \
+       -PGOOGLE_DRIVE_CLIENT_ID=YOUR_CLIENT_ID.apps.googleusercontent.com \
+       -PGOOGLE_DRIVE_CLIENT_SECRET=YOUR_CLIENT_SECRET
      ```
-   - Export it as an environment variable:
+   - Export them as environment variables:
      ```bash
      export GOOGLE_DRIVE_CLIENT_ID=YOUR_CLIENT_ID.apps.googleusercontent.com
+     export GOOGLE_DRIVE_CLIENT_SECRET=YOUR_CLIENT_SECRET
      ```
-   - Or enter it directly in CipherSilo's **Google Drive Setup → Custom OAuth Client ID** field during onboarding.
+   - Or enter them directly in CipherSilo's **Google Drive Setup → Custom OAuth Client ID** section during onboarding.
 
-> Note: Google Drive tokens are stored strictly encrypted inside Android Keystore and are never logged. CipherSilo keeps the exact same encrypted vault layout (`vault.json`, `manifests/`, `blobs/`, `thumbs/`, `devices/`) as S3, GCS, and WebDAV.
+> Note: Google Drive tokens and any configured `client_secret` are stored strictly encrypted inside Android Keystore, are wiped on **Disconnect Bucket**, and are never logged. CipherSilo keeps the exact same encrypted vault layout (`vault.json`, `manifests/`, `blobs/`, `thumbs/`, `devices/`) as S3, GCS, and WebDAV.

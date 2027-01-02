@@ -591,7 +591,11 @@ class AppContainer(context: Context) {
     fun createGoogleDriveAuthBridge(
         onOpenBrowserUrl: (String) -> Unit
     ): GoogleDriveAuthBridge = object : GoogleDriveAuthBridge {
-        override suspend fun signInWithBrowser(clientId: String): CipherSiloResult<GoogleDriveAuthResult> {
+        override suspend fun signInWithBrowser(
+            clientId: String,
+            clientSecret: String?
+        ): CipherSiloResult<GoogleDriveAuthResult> {
+            val cleanSecret = clientSecret?.trim()?.takeIf { it.isNotEmpty() }
             val pkce = GoogleDriveOAuthHelper.generatePkce()
             val callbackServer = try {
                 LoopbackOAuthCallbackServer()
@@ -621,14 +625,16 @@ class AppContainer(context: Context) {
                         clientId = clientId,
                         code = code,
                         codeVerifier = pkce.codeVerifier,
-                        redirectUri = server.redirectUri
+                        redirectUri = server.redirectUri,
+                        clientSecret = cleanSecret
                     )
                 ) {
                     is CipherSiloResult.Success -> CipherSiloResult.Success(
                         GoogleDriveAuthResult(
                             clientId = clientId,
                             accessToken = tokens.value.accessToken,
-                            refreshToken = tokens.value.refreshToken.orEmpty()
+                            refreshToken = tokens.value.refreshToken.orEmpty(),
+                            clientSecret = cleanSecret
                         )
                     )
                     is CipherSiloResult.Failure -> tokens

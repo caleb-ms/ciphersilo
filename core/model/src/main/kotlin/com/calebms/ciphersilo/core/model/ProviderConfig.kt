@@ -56,10 +56,11 @@ enum class AddressingStyle {
 data class StorageCredentials(
     val accessKeyId: String,
     val secretAccessKey: String,
-    val sessionToken: String? = null
+    val sessionToken: String? = null,
+    val oauthClientSecret: String? = null
 ) {
     override fun toString(): String =
-        "StorageCredentials(accessKeyId=<redacted>, secretAccessKey=<redacted>, hasSessionToken=${sessionToken != null})"
+        "StorageCredentials(accessKeyId=<redacted>, secretAccessKey=<redacted>, hasSessionToken=${sessionToken != null}, hasOAuthClientSecret=${!oauthClientSecret.isNullOrBlank()})"
 }
 
 data class BucketConfig(

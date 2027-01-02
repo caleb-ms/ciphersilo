@@ -114,7 +114,8 @@ private data class StoredBucketConfigDto(
     val addressingStyle: String,
     val accessKeyId: String,
     val secretAccessKey: String,
-    val sessionToken: String? = null
+    val sessionToken: String? = null,
+    val oauthClientSecret: String? = null
 )
 
 @Serializable
@@ -158,7 +159,8 @@ class EncryptedPreferenceStore(
                     addressingStyle = config.addressingStyle.name,
                     accessKeyId = config.credentials.accessKeyId,
                     secretAccessKey = config.credentials.secretAccessKey,
-                    sessionToken = config.credentials.sessionToken
+                    sessionToken = config.credentials.sessionToken,
+                    oauthClientSecret = config.credentials.oauthClientSecret
                 )
             )
         )
@@ -175,7 +177,8 @@ class EncryptedPreferenceStore(
             credentials = StorageCredentials(
                 accessKeyId = dto.accessKeyId,
                 secretAccessKey = dto.secretAccessKey,
-                sessionToken = dto.sessionToken
+                sessionToken = dto.sessionToken,
+                oauthClientSecret = dto.oauthClientSecret
             )
         )
     }

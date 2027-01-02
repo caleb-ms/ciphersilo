@@ -100,6 +100,38 @@ class KeystoreSecretStoreTest {
         assertEquals(deviceId, store.getOrCreateDeviceId())
     }
 
+    @Test
+    fun googleDriveOAuthClientSecretRoundTripsEncryptedAndClearsOnDisconnect() {
+        val file = File(tempFolder.root, "gdrive_secrets.enc")
+        val store = EncryptedPreferenceStore(file, SoftwareAesGcmCipher())
+        val config = BucketConfig(
+            preset = ProviderPreset.GOOGLE_DRIVE,
+            endpointUrl = "https://www.googleapis.com",
+            bucketName = "google-drive",
+            region = "appDataFolder",
+            addressingStyle = AddressingStyle.PATH_STYLE,
+            credentials = StorageCredentials(
+                accessKeyId = "12345.apps.googleusercontent.com",
+                secretAccessKey = "1//refresh-secret",
+                sessionToken = "ya29.access-secret",
+                oauthClientSecret = "GOCSPX-top-secret-value"
+            )
+        )
+        store.saveBucketConfig(config)
+
+        val diskText = file.readBytes().toString(Charsets.ISO_8859_1)
+        assertFalse(diskText.contains("GOCSPX-top-secret-value"))
+        assertFalse(config.toString().contains("GOCSPX-top-secret-value"))
+        assertFalse(config.credentials.toString().contains("GOCSPX-top-secret-value"))
+
+        val loaded = store.loadBucketConfig()
+        assertEquals(config, loaded)
+        assertEquals("GOCSPX-top-secret-value", loaded?.credentials?.oauthClientSecret)
+
+        store.clearAll()
+        assertNull(store.loadBucketConfig())
+    }
+
     @Test(expected = Exception::class)
     fun tamperedCiphertextFailsDecryption() {
         val file = File(tempFolder.root, "secrets_tamper.enc")

@@ -42,15 +42,19 @@ interface OnboardingGateway {
 data class GoogleDriveAuthResult(
     val clientId: String,
     val accessToken: String,
-    val refreshToken: String
+    val refreshToken: String,
+    val clientSecret: String? = null
 ) {
     override fun toString(): String =
-        "GoogleDriveAuthResult(clientId=<redacted>, accessToken=<redacted>, hasRefreshToken=${refreshToken.isNotBlank()})"
+        "GoogleDriveAuthResult(clientId=<redacted>, accessToken=<redacted>, hasRefreshToken=${refreshToken.isNotBlank()}, hasClientSecret=${!clientSecret.isNullOrBlank()})"
 }
 
 /**
  * Browser-based OAuth 2.0 PKCE bridge implemented by `:app` (zero GMS, zero WebView).
  */
 interface GoogleDriveAuthBridge {
-    suspend fun signInWithBrowser(clientId: String): CipherSiloResult<GoogleDriveAuthResult>
+    suspend fun signInWithBrowser(
+        clientId: String,
+        clientSecret: String? = null
+    ): CipherSiloResult<GoogleDriveAuthResult>
 }

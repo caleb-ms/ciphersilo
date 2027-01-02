@@ -118,7 +118,8 @@ object ProviderPresets {
         refreshToken: String,
         space: String = GOOGLE_DRIVE_SPACE_APPDATA,
         apiBaseUrl: String = GOOGLE_DRIVE_API_BASE_URL,
-        accountLabel: String = "google-drive"
+        accountLabel: String = "google-drive",
+        clientSecret: String? = null
     ): BucketConfig {
         require(clientId.isNotBlank()) { "Google Drive OAuth clientId must not be blank" }
         require(apiBaseUrl.isNotBlank()) { "Google Drive API base URL must not be blank" }
@@ -131,7 +132,8 @@ object ProviderPresets {
             credentials = StorageCredentials(
                 accessKeyId = clientId.trim(),
                 secretAccessKey = refreshToken.trim(),
-                sessionToken = accessToken.trim()
+                sessionToken = accessToken.trim(),
+                oauthClientSecret = clientSecret?.trim()?.takeIf { it.isNotEmpty() }
             )
         )
     }

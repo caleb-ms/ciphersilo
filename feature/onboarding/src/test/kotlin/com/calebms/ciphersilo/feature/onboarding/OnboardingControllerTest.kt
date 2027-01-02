@@ -458,14 +458,20 @@ class OnboardingControllerTest {
             probeResult = CipherSiloResult.Success(ConnectionProbeResult(true, existingVaultDetected = false))
         )
         var capturedClientId: String? = null
+        var capturedClientSecret: String? = null
         val authBridge = object : GoogleDriveAuthBridge {
-            override suspend fun signInWithBrowser(clientId: String): CipherSiloResult<GoogleDriveAuthResult> {
+            override suspend fun signInWithBrowser(
+                clientId: String,
+                clientSecret: String?
+            ): CipherSiloResult<GoogleDriveAuthResult> {
                 capturedClientId = clientId
+                capturedClientSecret = clientSecret
                 return CipherSiloResult.Success(
                     GoogleDriveAuthResult(
                         clientId = clientId,
                         accessToken = "ya29.test-access",
-                        refreshToken = "1//test-refresh"
+                        refreshToken = "1//test-refresh",
+                        clientSecret = clientSecret
                     )
                 )
             }
@@ -483,10 +489,12 @@ class OnboardingControllerTest {
         assertTrue(controller.state.value.errorMessage!!.contains("Client ID", ignoreCase = true))
         assertEquals(null, capturedClientId)
 
-        // With Client ID, browser sign-in populates tokens and probes appDataFolder
+        // With Client ID + optional Client Secret, browser sign-in populates tokens and probes appDataFolder
         controller.updateGoogleDriveClientId("12345.apps.googleusercontent.com")
+        controller.updateGoogleDriveClientSecret("GOCSPX-desktop-secret")
         controller.signInWithGoogleDrive()
         assertEquals("12345.apps.googleusercontent.com", capturedClientId)
+        assertEquals("GOCSPX-desktop-secret", capturedClientSecret)
         assertEquals(OnboardingStep.NEW_VAULT_PASSPHRASE, controller.state.value.step)
 
         val probed = gateway.lastProbedConfig!!
@@ -495,6 +503,8 @@ class OnboardingControllerTest {
         assertEquals("12345.apps.googleusercontent.com", probed.credentials.accessKeyId)
         assertEquals("1//test-refresh", probed.credentials.secretAccessKey)
         assertEquals("ya29.test-access", probed.credentials.sessionToken)
+        assertEquals("GOCSPX-desktop-secret", probed.credentials.oauthClientSecret)
+        assertFalse(probed.credentials.toString().contains("GOCSPX-desktop-secret"))
         assertEquals("ciphersilo:google-drive", probed.credentialManagerId())
     }
 
@@ -504,7 +514,10 @@ class OnboardingControllerTest {
             probeResult = CipherSiloResult.Success(ConnectionProbeResult(true, existingVaultDetected = false))
         )
         val failingBridge = object : GoogleDriveAuthBridge {
-            override suspend fun signInWithBrowser(clientId: String): CipherSiloResult<GoogleDriveAuthResult> =
+            override suspend fun signInWithBrowser(
+                clientId: String,
+                clientSecret: String?
+            ): CipherSiloResult<GoogleDriveAuthResult> =
                 CipherSiloResult.Failure(
                     CipherSiloError.NetworkError.Offline(
                         message = "Unable to resolve host \"oauth2.googleapis.com\": No address associated with hostname",

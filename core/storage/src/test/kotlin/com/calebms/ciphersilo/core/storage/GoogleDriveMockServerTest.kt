@@ -46,13 +46,15 @@ class GoogleDriveMockServerTest {
     private fun createProvider(
         accessToken: String = "initial-access-token",
         refreshToken: String = "initial-refresh-token",
+        clientSecret: String? = null,
         tokenClient: GoogleDriveTokenClient = FakeTokenClient()
     ): GoogleDriveStorageProvider {
         val config = ProviderPresets.googleDrive(
             clientId = "test-client-id.apps.googleusercontent.com",
             accessToken = accessToken,
             refreshToken = refreshToken,
-            apiBaseUrl = server.url("/").toString().trimEnd('/')
+            apiBaseUrl = server.url("/").toString().trimEnd('/'),
+            clientSecret = clientSecret
         )
         return GoogleDriveStorageProvider(
             config = config,
@@ -71,10 +73,21 @@ class GoogleDriveMockServerTest {
         )
     ) : GoogleDriveTokenClient {
         var refreshCalls = 0
-        override suspend fun exchangeAuthorizationCode(clientId: String, code: String, codeVerifier: String, redirectUri: String) =
-            error("unused")
-        override suspend fun refreshAccessToken(clientId: String, refreshToken: String): CipherSiloResult<GoogleOAuthTokens> {
+        var lastRefreshClientSecret: String? = null
+        override suspend fun exchangeAuthorizationCode(
+            clientId: String,
+            code: String,
+            codeVerifier: String,
+            redirectUri: String,
+            clientSecret: String?
+        ) = error("unused")
+        override suspend fun refreshAccessToken(
+            clientId: String,
+            refreshToken: String,
+            clientSecret: String?
+        ): CipherSiloResult<GoogleOAuthTokens> {
             refreshCalls++
+            lastRefreshClientSecret = clientSecret
             return refreshResult
         }
         override suspend fun revokeToken(token: String) = CipherSiloResult.Success(Unit)
@@ -83,7 +96,10 @@ class GoogleDriveMockServerTest {
     @Test
     fun refreshesTokenOnceOn401AndPersistsUpdatedTokens() = runTest {
         val fakeTokens = FakeTokenClient()
-        val provider = createProvider(tokenClient = fakeTokens)
+        val provider = createProvider(
+            clientSecret = "GOCSPX-refresh-secret",
+            tokenClient = fakeTokens
+        )
 
         // First call returns 401 -> refreshes token -> retries with rotated Bearer token -> 200
         server.enqueue(MockResponse().setResponseCode(401))
@@ -97,6 +113,7 @@ class GoogleDriveMockServerTest {
         assertNotNull(meta)
         assertEquals(50L, meta!!.contentLength)
         assertEquals(1, fakeTokens.refreshCalls)
+        assertEquals("GOCSPX-refresh-secret", fakeTokens.lastRefreshClientSecret)
         assertEquals(listOf("rotated-access-token" to "rotated-refresh-token"), updatedTokens)
 
         val firstReq = server.takeRequest()
@@ -362,5 +379,82 @@ class GoogleDriveMockServerTest {
         assertEquals(listOf(1_000L, 2_000L, 4_000L), deadSleeps)
         assertFalse(dnsErr!!.message.contains("Unable to resolve host", ignoreCase = true))
         assertTrue(dnsErr.message.contains("DNS/network lookup failed", ignoreCase = true))
+    }
+
+    @Test
+    fun tokenClientSendsClientSecretWhenProvidedOmitsWhenBlankAndRedactsErrors() = runTest {
+        val tokenClient = OkHttpGoogleDriveTokenClient(
+            tokenEndpoint = server.url("/token").toString(),
+            retryPolicy = S3RetryPolicy(maxAttempts = 1, baseDelayMs = 0L, maxDelayMs = 0L)
+        )
+        val secret = "GOCSPX-secret-123"
+
+        // 1. Exchange WITH client_secret keeps PKCE code_verifier AND sends client_secret
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"access_token":"ya29.a1","refresh_token":"1//r1","expires_in":3600}"""
+            )
+        )
+        val exWithSecret = tokenClient.exchangeAuthorizationCode(
+            clientId = "cid.apps.googleusercontent.com",
+            code = "code-1",
+            codeVerifier = "pkce-verifier-1",
+            redirectUri = "http://127.0.0.1:45678/callback",
+            clientSecret = secret
+        )
+        assertTrue(exWithSecret is CipherSiloResult.Success)
+        val exBodyWith = server.takeRequest().body.readUtf8()
+        assertTrue(exBodyWith.contains("client_secret=$secret"))
+        assertTrue(exBodyWith.contains("code_verifier=pkce-verifier-1"))
+
+        // 2. Exchange WITHOUT client_secret (blank/null) omits client_secret while keeping PKCE
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"access_token":"ya29.a2","refresh_token":"1//r2","expires_in":3600}"""
+            )
+        )
+        val exNoSecret = tokenClient.exchangeAuthorizationCode(
+            clientId = "cid.apps.googleusercontent.com",
+            code = "code-2",
+            codeVerifier = "pkce-verifier-2",
+            redirectUri = "http://127.0.0.1:45678/callback",
+            clientSecret = "   "
+        )
+        assertTrue(exNoSecret is CipherSiloResult.Success)
+        val exBodyWithout = server.takeRequest().body.readUtf8()
+        assertFalse(exBodyWithout.contains("client_secret="))
+        assertTrue(exBodyWithout.contains("code_verifier=pkce-verifier-2"))
+
+        // 3. Refresh WITH client_secret includes it
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"access_token":"ya29.a3","expires_in":3600}"""
+            )
+        )
+        assertTrue(tokenClient.refreshAccessToken("cid", "1//r1", clientSecret = secret) is CipherSiloResult.Success)
+        val refBodyWith = server.takeRequest().body.readUtf8()
+        assertTrue(refBodyWith.contains("client_secret=$secret"))
+        assertTrue(refBodyWith.contains("grant_type=refresh_token"))
+
+        // 4. Refresh WITHOUT client_secret omits it
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"access_token":"ya29.a4","expires_in":3600}"""
+            )
+        )
+        assertTrue(tokenClient.refreshAccessToken("cid", "1//r2", clientSecret = null) is CipherSiloResult.Success)
+        val refBodyWithout = server.takeRequest().body.readUtf8()
+        assertFalse(refBodyWithout.contains("client_secret="))
+
+        // 5. Echoed client_secret in OAuth error response is redacted cleanly
+        server.enqueue(
+            MockResponse().setResponseCode(401).setBody(
+                """{"error":"invalid_client","error_description":"Bad secret $secret"}"""
+            )
+        )
+        val err = tokenClient.exchangeAuthorizationCode("cid", "c", "v", "http://127.0.0.1/cb", clientSecret = secret)
+            .errorOrNull()
+        assertTrue(err is CipherSiloError.AuthError.InvalidCredentials)
+        assertFalse("client_secret must not leak in error message", err!!.message.contains(secret))
     }
 }

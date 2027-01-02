@@ -123,6 +123,7 @@ class GoogleDriveStorageProvider(
 
     private val apiBaseUrl: String = config.endpointUrl.trim().trimEnd('/')
     private val clientId: String = config.credentials.accessKeyId.trim()
+    private val clientSecret: String? = config.credentials.oauthClientSecret?.trim()?.takeIf { it.isNotEmpty() }
     @Volatile
     private var refreshToken: String = config.credentials.secretAccessKey.trim()
     @Volatile
@@ -859,7 +860,13 @@ class GoogleDriveStorageProvider(
                     )
                 )
             }
-            when (val res = tokenClient.refreshAccessToken(clientId = clientId, refreshToken = refreshToken)) {
+            when (
+                val res = tokenClient.refreshAccessToken(
+                    clientId = clientId,
+                    refreshToken = refreshToken,
+                    clientSecret = clientSecret
+                )
+            ) {
                 is CipherSiloResult.Success -> {
                     accessToken = res.value.accessToken
                     val updatedRefresh = res.value.refreshToken?.takeIf { it.isNotBlank() }
@@ -935,7 +942,8 @@ class GoogleDriveStorageProvider(
     private fun redact(message: String): String = GoogleDriveOAuthHelper.redactTokens(
         message,
         accessToken,
-        refreshToken
+        refreshToken,
+        clientSecret
     )
 
     private suspend fun Call.awaitCancellable(): Response = suspendCancellableCoroutine { cont ->
