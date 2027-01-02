@@ -141,6 +141,7 @@ fun SettingsScreen(
     val backfillProgress by controller.backfillProgressText.collectAsState()
 
     var showRotateDialog by remember { mutableStateOf(false) }
+    var showDisconnectDialog by remember { mutableStateOf(false) }
     var showCreditsDialog by remember { mutableStateOf(false) }
     var selectedDevice by remember { mutableStateOf<DeviceProfile?>(null) }
     var devicePendingRemoval by remember { mutableStateOf<DeviceProfile?>(null) }
@@ -370,6 +371,39 @@ fun SettingsScreen(
         )
     }
 
+    if (showDisconnectDialog) {
+        AlertDialog(
+            onDismissRequest = { showDisconnectDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Disconnect Storage Provider?") },
+            text = {
+                Text(
+                    "This clears saved credentials, private keys, pinned SSH fingerprints, and the local index from this device. " +
+                        "Your encrypted backup files on the server will NOT be deleted."
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    onClick = {
+                        showDisconnectDialog = false
+                        scope.launch { controller.disconnectBucket() }
+                    }
+                ) {
+                    Text("Disconnect")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDisconnectDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     if (showCreditsDialog) {
         AlertDialog(
             onDismissRequest = { showCreditsDialog = false },
@@ -395,7 +429,8 @@ fun SettingsScreen(
                     listOf(
                         "Libsodium / Lazysodium Android — XChaCha20-Poly1305 & Argon2id",
                         "Apache Commons Codec — BLAKE3 streaming digest",
-                        "Square OkHttp — S3 HTTP transport",
+                        "Square OkHttp — S3 & WebDAV HTTP transport",
+                        "SSHJ — SFTP / SSH transport & TOFU host-key verification",
                         "Jetpack Compose & Material 3 — UI toolkit",
                         "AndroidX Room — Local SQLite vault index",
                         "AndroidX WorkManager — Background sync scheduling",
@@ -726,6 +761,17 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
+            OutlinedButton(
+                onClick = { showDisconnectDialog = true },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error
+                )
+            ) {
+                Text("Disconnect Bucket")
             }
         }
 
@@ -1246,6 +1292,7 @@ private fun SettingsProviderBadge(preset: ProviderPreset) {
         ProviderPreset.BACKBLAZE_B2 -> R.drawable.ic_provider_backblaze_b2 to Color(0xFFE21E29).copy(alpha = 0.14f)
         ProviderPreset.GCS -> R.drawable.ic_provider_gcs to Color(0xFF4285F4).copy(alpha = 0.14f)
         ProviderPreset.WEBDAV -> R.drawable.ic_provider_webdav to Color(0xFF0082C9).copy(alpha = 0.14f)
+        ProviderPreset.SFTP -> R.drawable.ic_provider_sftp to Color(0xFF10B981).copy(alpha = 0.14f)
         ProviderPreset.CUSTOM_S3 -> R.drawable.ic_provider_custom_s3 to MaterialTheme.colorScheme.primaryContainer
     }
     Box(

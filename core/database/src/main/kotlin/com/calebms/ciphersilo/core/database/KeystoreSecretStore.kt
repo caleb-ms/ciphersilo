@@ -10,6 +10,7 @@ import com.calebms.ciphersilo.core.model.MasterKey
 import com.calebms.ciphersilo.core.model.NetworkConstraint
 import com.calebms.ciphersilo.core.model.ProviderPreset
 import com.calebms.ciphersilo.core.model.SensitiveBytes
+import com.calebms.ciphersilo.core.model.SftpAuthMode
 import com.calebms.ciphersilo.core.model.StorageCredentials
 import com.calebms.ciphersilo.core.model.SyncPreferences
 import kotlinx.serialization.Serializable
@@ -114,7 +115,11 @@ private data class StoredBucketConfigDto(
     val addressingStyle: String,
     val accessKeyId: String,
     val secretAccessKey: String,
-    val sessionToken: String? = null
+    val sessionToken: String? = null,
+    val sftpAuthMode: String? = null,
+    val sftpPrivateKeyPem: String? = null,
+    val sftpPrivateKeyPassphrase: String? = null,
+    val sftpPinnedHostKeyFingerprint: String? = null
 )
 
 @Serializable
@@ -158,7 +163,11 @@ class EncryptedPreferenceStore(
                     addressingStyle = config.addressingStyle.name,
                     accessKeyId = config.credentials.accessKeyId,
                     secretAccessKey = config.credentials.secretAccessKey,
-                    sessionToken = config.credentials.sessionToken
+                    sessionToken = config.credentials.sessionToken,
+                    sftpAuthMode = config.credentials.sftpAuthMode.name,
+                    sftpPrivateKeyPem = config.credentials.sftpPrivateKeyPem,
+                    sftpPrivateKeyPassphrase = config.credentials.sftpPrivateKeyPassphrase,
+                    sftpPinnedHostKeyFingerprint = config.credentials.sftpPinnedHostKeyFingerprint
                 )
             )
         )
@@ -175,7 +184,13 @@ class EncryptedPreferenceStore(
             credentials = StorageCredentials(
                 accessKeyId = dto.accessKeyId,
                 secretAccessKey = dto.secretAccessKey,
-                sessionToken = dto.sessionToken
+                sessionToken = dto.sessionToken,
+                sftpAuthMode = dto.sftpAuthMode
+                    ?.let { raw -> runCatching { SftpAuthMode.valueOf(raw) }.getOrNull() }
+                    ?: SftpAuthMode.PASSWORD,
+                sftpPrivateKeyPem = dto.sftpPrivateKeyPem,
+                sftpPrivateKeyPassphrase = dto.sftpPrivateKeyPassphrase,
+                sftpPinnedHostKeyFingerprint = dto.sftpPinnedHostKeyFingerprint
             )
         )
     }

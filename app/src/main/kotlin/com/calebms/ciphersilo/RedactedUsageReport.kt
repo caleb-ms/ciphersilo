@@ -12,7 +12,8 @@ fun formatRedactedUsageReport(
     summary: UsageSummary,
     flavor: String,
     versionName: String,
-    isWebDav: Boolean = false
+    isWebDav: Boolean = false,
+    isSftp: Boolean = false
 ): String {
     val totalOps = summary.classAOps + summary.classBOps + summary.freeOps
     return buildString {
@@ -23,14 +24,22 @@ fun formatRedactedUsageReport(
         appendLine("Vault Size (Plain): ${summary.totalVaultPlainBytes} bytes")
         appendLine("Vault Size (Encrypted): ${summary.totalVaultEncryptedBytes} bytes")
         appendLine("Requests Total: $totalOps")
-        if (isWebDav) {
-            appendLine("Write Requests: ${summary.classAOps}")
-            appendLine("Read Requests: ${summary.classBOps}")
-            appendLine("Delete Requests: ${summary.freeOps}")
-        } else {
-            appendLine("Class A Ops: ${summary.classAOps}")
-            appendLine("Class B Ops: ${summary.classBOps}")
-            appendLine("Free Ops: ${summary.freeOps}")
+        when {
+            isSftp -> {
+                appendLine("PUT / MKDIR / RENAME Ops: ${summary.classAOps}")
+                appendLine("STAT / LIST / GET Ops: ${summary.classBOps}")
+                appendLine("DELETE Ops: ${summary.freeOps}")
+            }
+            isWebDav -> {
+                appendLine("Write Requests: ${summary.classAOps}")
+                appendLine("Read Requests: ${summary.classBOps}")
+                appendLine("Delete Requests: ${summary.freeOps}")
+            }
+            else -> {
+                appendLine("Class A Ops: ${summary.classAOps}")
+                appendLine("Class B Ops: ${summary.classBOps}")
+                appendLine("Free Ops: ${summary.freeOps}")
+            }
         }
         appendLine("Bytes Uploaded: ${summary.bytesUploaded}")
         appendLine("Bytes Downloaded: ${summary.bytesDownloaded}")

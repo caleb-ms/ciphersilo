@@ -9,6 +9,7 @@ import com.calebms.ciphersilo.core.model.CipherSiloResult
 import com.calebms.ciphersilo.core.model.NetworkConstraint
 import com.calebms.ciphersilo.core.model.PassphraseStrength
 import com.calebms.ciphersilo.core.model.ProviderPreset
+import com.calebms.ciphersilo.core.model.SftpAuthMode
 import com.calebms.ciphersilo.core.model.StorageCredentials
 import com.calebms.ciphersilo.core.model.SyncPreferences
 import com.calebms.ciphersilo.core.model.VaultEnvelopeSummary
@@ -38,6 +39,13 @@ enum class UnlockMode {
     RECOVERY_KEY
 }
 
+data class PendingSftpHostKey(
+    val host: String,
+    val port: Int,
+    val keyAlgorithm: String,
+    val fingerprintSha256: String
+)
+
 data class OnboardingUiState(
     val step: OnboardingStep = OnboardingStep.WELCOME,
     val selectedPreset: ProviderPreset = ProviderPreset.CLOUDFLARE_R2,
@@ -49,6 +57,14 @@ data class OnboardingUiState(
     val addressingStyle: AddressingStyle = ProviderPreset.CLOUDFLARE_R2.defaultAddressingStyle,
     val accessKeyId: String = "",
     val secretAccessKey: String = "",
+    // SFTP-specific fields
+    val sftpHost: String = "",
+    val sftpPort: String = "22",
+    val sftpAuthMode: SftpAuthMode = SftpAuthMode.PASSWORD,
+    val sftpPrivateKeyPem: String = "",
+    val sftpPrivateKeyPassphrase: String = "",
+    val sftpPinnedHostKeyFingerprint: String? = null,
+    val pendingSftpHostKey: PendingSftpHostKey? = null,
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val errorActionHint: String? = null,
@@ -80,6 +96,10 @@ data class OnboardingUiState(
     val enableAutoBackupOnNewDevice: Boolean = false
 ) {
     fun credentialManagerId(): String {
+        if (selectedPreset == ProviderPreset.SFTP) {
+            val cleanHost = sftpHost.trim().ifEmpty { "sftp" }
+            return "ciphersilo:$cleanHost"
+        }
         val cleanBucket = bucketName.trim()
         if (selectedPreset == ProviderPreset.WEBDAV && cleanBucket.isEmpty()) {
             val normalized = if (endpointUrl.isBlank()) "" else OnboardingController.normalizeEndpointUrl(endpointUrl)
@@ -144,6 +164,11 @@ class OnboardingController(
                 }
                 ProviderPreset.WEBDAV -> {
                     newRegion = "webdav"
+                    newEndpoint = ""
+                    newOverride = false
+                }
+                ProviderPreset.SFTP -> {
+                    newRegion = "sftp"
                     newEndpoint = ""
                     newOverride = false
                 }
@@ -279,6 +304,9 @@ class OnboardingController(
                 ProviderPreset.WEBDAV -> {
                     nextRegion = "webdav"
                 }
+                ProviderPreset.SFTP -> {
+                    nextRegion = "sftp"
+                }
                 ProviderPreset.CUSTOM_S3 -> Unit
             }
 
@@ -297,10 +325,109 @@ class OnboardingController(
         }
     }
 
+    fun updateSftpHost(host: String) {
+        _state.update { current ->
+            val hostChanged = host.trim() != current.sftpHost.trim()
+            current.copy(
+                sftpHost = host,
+                sftpPinnedHostKeyFingerprint = if (hostChanged) null else current.sftpPinnedHostKeyFingerprint,
+                pendingSftpHostKey = if (hostChanged) null else current.pendingSftpHostKey,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
+            )
+        }
+    }
+
+    fun updateSftpPort(port: String) {
+        val filtered = port.filter { it.isDigit() }.take(5)
+        _state.update { current ->
+            val portChanged = filtered != current.sftpPort
+            current.copy(
+                sftpPort = filtered,
+                sftpPinnedHostKeyFingerprint = if (portChanged) null else current.sftpPinnedHostKeyFingerprint,
+                pendingSftpHostKey = if (portChanged) null else current.pendingSftpHostKey,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
+            )
+        }
+    }
+
+    fun selectSftpAuthMode(mode: SftpAuthMode) {
+        _state.update {
+            it.copy(
+                sftpAuthMode = mode,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
+            )
+        }
+    }
+
+    fun updateSftpPrivateKeyPem(pem: String) {
+        _state.update {
+            it.copy(
+                sftpPrivateKeyPem = pem,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
+            )
+        }
+    }
+
+    fun updateSftpPrivateKeyPassphrase(passphrase: String) {
+        _state.update {
+            it.copy(
+                sftpPrivateKeyPassphrase = passphrase,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null
+            )
+        }
+    }
+
+    fun dismissSftpHostKeyPrompt() {
+        _state.update {
+            it.copy(
+                pendingSftpHostKey = null,
+                infoMessage = "Connection cancelled — server fingerprint was not trusted."
+            )
+        }
+    }
+
+    suspend fun confirmSftpHostKeyAndProbe() {
+        val pending = _state.value.pendingSftpHostKey ?: return
+        _state.update {
+            it.copy(
+                sftpPinnedHostKeyFingerprint = pending.fingerprintSha256,
+                pendingSftpHostKey = null,
+                errorMessage = null,
+                errorActionHint = null,
+                errorDiagnosticDetail = null,
+                infoMessage = null
+            )
+        }
+        probeConnection()
+    }
+
     suspend fun probeConnection() {
         val current = _state.value
         if (current.selectedPreset == ProviderPreset.WEBDAV) {
             val validationError = validateWebDavBaseUrl(current.endpointUrl, allowInsecureWebDavHttp)
+            if (validationError != null) {
+                _state.update {
+                    it.copy(
+                        errorMessage = validationError,
+                        errorActionHint = null,
+                        errorDiagnosticDetail = null
+                    )
+                }
+                return
+            }
+        }
+        if (current.selectedPreset == ProviderPreset.SFTP) {
+            val validationError = validateSftpInputs(current)
             if (validationError != null) {
                 _state.update {
                     it.copy(
@@ -319,6 +446,7 @@ class OnboardingController(
                 ProviderPreset.AWS_S3 -> "Please fill in Region, Bucket Name, Access Key ID, and Secret Access Key."
                 ProviderPreset.GCS -> "Please fill in Bucket Name, HMAC Access Key, and HMAC Secret."
                 ProviderPreset.WEBDAV -> "Please fill in WebDAV URL, Username, and App Password."
+                ProviderPreset.SFTP -> "Please fill in Host, Port, Username, and Password or SSH Private Key."
                 ProviderPreset.CUSTOM_S3 -> "Please fill in Endpoint URL, Bucket Name, Access Key ID, and Secret Access Key."
             }
             _state.update {
@@ -363,7 +491,26 @@ class OnboardingController(
                 }
             }
             is CipherSiloResult.Failure -> {
-                val (msg, hint, diag) = mapUserError(result.error, current, config.region)
+                val err = result.error
+                if (err is CipherSiloError.AuthError.UntrustedHostKey) {
+                    _state.update {
+                        it.copy(
+                            isLoading = false,
+                            pendingSftpHostKey = PendingSftpHostKey(
+                                host = err.host,
+                                port = err.port,
+                                keyAlgorithm = err.keyAlgorithm,
+                                fingerprintSha256 = err.fingerprintSha256
+                            ),
+                            errorMessage = null,
+                            errorActionHint = null,
+                            errorDiagnosticDetail = null,
+                            infoMessage = null
+                        )
+                    }
+                    return
+                }
+                val (msg, hint, diag) = mapUserError(err, current, config.region)
                 _state.update {
                     it.copy(
                         isLoading = false,
@@ -462,7 +609,26 @@ class OnboardingController(
                 }
             }
             is CipherSiloResult.Failure -> {
-                val (msg, hint, diag) = mapUserError(result.error, current, config.region)
+                val err = result.error
+                if (err is CipherSiloError.AuthError.UntrustedHostKey) {
+                    _state.update {
+                        it.copy(
+                            isLoading = false,
+                            pendingSftpHostKey = PendingSftpHostKey(
+                                host = err.host,
+                                port = err.port,
+                                keyAlgorithm = err.keyAlgorithm,
+                                fingerprintSha256 = err.fingerprintSha256
+                            ),
+                            errorMessage = null,
+                            errorActionHint = null,
+                            errorDiagnosticDetail = null,
+                            infoMessage = null
+                        )
+                    }
+                    return
+                }
+                val (msg, hint, diag) = mapUserError(err, current, config.region)
                 _state.update {
                     it.copy(
                         isLoading = false,
@@ -655,7 +821,26 @@ class OnboardingController(
                 }
             }
             is CipherSiloResult.Failure -> {
-                val (msg, hint, diag) = mapUserError(result.error, current, config.region)
+                val err = result.error
+                if (err is CipherSiloError.AuthError.UntrustedHostKey) {
+                    _state.update {
+                        it.copy(
+                            isLoading = false,
+                            pendingSftpHostKey = PendingSftpHostKey(
+                                host = err.host,
+                                port = err.port,
+                                keyAlgorithm = err.keyAlgorithm,
+                                fingerprintSha256 = err.fingerprintSha256
+                            ),
+                            errorMessage = null,
+                            errorActionHint = null,
+                            errorDiagnosticDetail = null,
+                            infoMessage = null
+                        )
+                    }
+                    return
+                }
+                val (msg, hint, diag) = mapUserError(err, current, config.region)
                 _state.update {
                     it.copy(
                         isLoading = false,
@@ -676,6 +861,10 @@ class OnboardingController(
         _state.update {
             it.copy(
                 step = OnboardingStep.COMPLETE,
+                secretAccessKey = "",
+                sftpPrivateKeyPem = "",
+                sftpPrivateKeyPassphrase = "",
+                pendingSftpHostKey = null,
                 passphrase = "",
                 confirmPassphrase = "",
                 generatedMnemonicWords = emptyList(),
@@ -690,6 +879,41 @@ class OnboardingController(
     }
 
     private fun buildBucketConfig(state: OnboardingUiState): BucketConfig? {
+        if (state.selectedPreset == ProviderPreset.SFTP) {
+            val host = state.sftpHost.trim().trim('[', ']')
+            val port = state.sftpPort.toIntOrNull() ?: return null
+            val username = state.accessKeyId.trim()
+            if (host.isEmpty() || port !in 1..65535 || username.isEmpty()) return null
+            val password = state.secretAccessKey
+            val privateKey = state.sftpPrivateKeyPem.trim()
+            val keyPassphrase = state.sftpPrivateKeyPassphrase
+            when (state.sftpAuthMode) {
+                SftpAuthMode.PASSWORD -> if (password.isEmpty()) return null
+                SftpAuthMode.PRIVATE_KEY -> if (privateKey.isEmpty()) return null
+            }
+            val formattedHost = if (host.contains(':')) "[$host]" else host
+            val cleanRoot = normalizeSftpRemotePath(state.bucketName)
+            return BucketConfig(
+                preset = ProviderPreset.SFTP,
+                endpointUrl = "sftp://$formattedHost:$port",
+                bucketName = cleanRoot,
+                region = "sftp",
+                addressingStyle = AddressingStyle.PATH_STYLE,
+                credentials = StorageCredentials(
+                    accessKeyId = username,
+                    secretAccessKey = if (state.sftpAuthMode == SftpAuthMode.PASSWORD) password else "",
+                    sftpAuthMode = state.sftpAuthMode,
+                    sftpPrivateKeyPem = if (state.sftpAuthMode == SftpAuthMode.PRIVATE_KEY) privateKey else null,
+                    sftpPrivateKeyPassphrase = if (state.sftpAuthMode == SftpAuthMode.PRIVATE_KEY && keyPassphrase.isNotEmpty()) {
+                        keyPassphrase
+                    } else {
+                        null
+                    },
+                    sftpPinnedHostKeyFingerprint = state.sftpPinnedHostKeyFingerprint?.takeIf { it.isNotBlank() }
+                )
+            )
+        }
+
         val rawEndpoint = when {
             state.selectedPreset == ProviderPreset.CLOUDFLARE_R2 &&
                 !state.useCustomEndpointOverride &&
@@ -818,21 +1042,39 @@ class OnboardingController(
                 "Double-check your Username and dedicated App Password.",
                 diagnostic
             )
+            error is CipherSiloError.AuthError.HostKeyMismatch -> Triple(
+                "Server SSH host key changed!",
+                "Expected ${error.expectedFingerprint} but received ${error.actualFingerprint}. Connection was blocked to protect your data.",
+                diagnostic
+            )
+            error is CipherSiloError.AuthError.InvalidCredentials && state.selectedPreset == ProviderPreset.SFTP -> Triple(
+                "SFTP authentication failed.",
+                if (state.sftpAuthMode == SftpAuthMode.PRIVATE_KEY) {
+                    "Verify your username, OpenSSH private key, and optional key passphrase."
+                } else {
+                    "Double-check your SSH username and password."
+                },
+                diagnostic
+            )
             error is CipherSiloError.StorageError.InsufficientRemoteStorage -> Triple(
-                "Remote WebDAV storage is full.",
+                if (state.selectedPreset == ProviderPreset.SFTP) {
+                    "Remote SFTP server storage is full."
+                } else {
+                    "Remote WebDAV storage is full."
+                },
                 "Free up space or increase your storage quota before uploading.",
                 diagnostic
             )
             error is CipherSiloError.AuthError.AccessDenied || code == "AccessDenied" -> Triple(
-                if (state.selectedPreset == ProviderPreset.WEBDAV) {
-                    "This account doesn't have permission for that WebDAV path."
-                } else {
-                    "This key doesn't have permission for this bucket."
+                when (state.selectedPreset) {
+                    ProviderPreset.SFTP -> "This account doesn't have permission for that SFTP path."
+                    ProviderPreset.WEBDAV -> "This account doesn't have permission for that WebDAV path."
+                    else -> "This key doesn't have permission for this bucket."
                 },
-                if (state.selectedPreset == ProviderPreset.WEBDAV) {
-                    "Verify the WebDAV URL and confirm your App Password has read/write access."
-                } else {
-                    "Confirm the key has Read & Write access scoped to this exact bucket."
+                when (state.selectedPreset) {
+                    ProviderPreset.SFTP -> "Confirm the remote vault path exists and your SSH user can read and write there."
+                    ProviderPreset.WEBDAV -> "Verify the WebDAV URL and confirm your App Password has read/write access."
+                    else -> "Confirm the key has Read & Write access scoped to this exact bucket."
                 },
                 diagnostic
             )
@@ -925,6 +1167,43 @@ class OnboardingController(
             if (octets.any { it !in 0..255 }) return false
             val (a, b) = octets[0] to octets[1]
             return a == 127 || a == 10 || (a == 172 && b in 16..31) || (a == 192 && b == 168)
+        }
+
+        fun validateSftpInputs(state: OnboardingUiState): String? {
+            val host = state.sftpHost.trim().trim('[', ']')
+            if (host.isEmpty()) return "Please enter the SFTP server host or IP address."
+            if (host.any { it.isWhitespace() || it == '/' || it == '@' || it == '\\' }) {
+                return "SFTP host must be a hostname or IP address (without sftp:// or path)."
+            }
+            val port = state.sftpPort.toIntOrNull()
+            if (port == null || port !in 1..65535) {
+                return "SFTP port must be a number between 1 and 65535."
+            }
+            if (state.accessKeyId.trim().isEmpty()) {
+                return "Please enter your SSH / SFTP username."
+            }
+            val remotePath = state.bucketName.trim()
+            if (remotePath.contains('\\') || remotePath.split('/').any { it == ".." }) {
+                return "Remote vault path must not contain '..' or backslashes."
+            }
+            return when (state.sftpAuthMode) {
+                SftpAuthMode.PASSWORD -> {
+                    if (state.secretAccessKey.isEmpty()) "Please enter your SFTP password." else null
+                }
+                SftpAuthMode.PRIVATE_KEY -> {
+                    if (state.sftpPrivateKeyPem.isBlank()) {
+                        "Please paste or import your SSH private key."
+                    } else {
+                        null
+                    }
+                }
+            }
+        }
+
+        fun normalizeSftpRemotePath(raw: String): String {
+            val trimmed = raw.trim().replace(Regex("/+"), "/")
+            if (trimmed.isEmpty()) return ""
+            return if (trimmed == "/") "/" else trimmed.trimEnd('/')
         }
 
         fun isValidR2AccountIdFormat(accountId: String): Boolean =

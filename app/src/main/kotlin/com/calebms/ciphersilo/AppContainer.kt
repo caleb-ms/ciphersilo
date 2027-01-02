@@ -24,6 +24,8 @@ import com.calebms.ciphersilo.core.model.SyncPreferences
 import com.calebms.ciphersilo.core.model.ThemeMode
 import com.calebms.ciphersilo.core.model.UsageSummary
 import com.calebms.ciphersilo.core.storage.OkHttpS3StorageProvider
+import com.calebms.ciphersilo.core.storage.SftpPathHelper
+import com.calebms.ciphersilo.core.storage.SftpStorageProvider
 import com.calebms.ciphersilo.core.storage.WebDavStorageProvider
 import com.calebms.ciphersilo.core.sync.AndroidMediaStoreFileExporter
 import com.calebms.ciphersilo.core.sync.AndroidMediaStoreScanner
@@ -58,6 +60,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.Closeable
 import java.io.File
 
 sealed interface SessionState {
@@ -126,6 +129,9 @@ class AppContainer(context: Context) {
 
     @Volatile
     private var activeMasterKey: MasterKey? = null
+
+    @Volatile
+    private var activeStorageProvider: StorageProvider? = null
 
     @Volatile
     private var pendingConfig: BucketConfig? = null
@@ -343,7 +349,9 @@ class AppContainer(context: Context) {
         activeMasterKey = masterKey
 
         val deviceId = secretStore.getOrCreateDeviceId()
+        closeActiveStorageProvider()
         val storage = storageProviderFor(config)
+        activeStorageProvider = storage
         val backupPipeline = BackupPipelineEngine(
             storage = storage,
             crypto = crypto,
@@ -465,14 +473,25 @@ class AppContainer(context: Context) {
         }
 
         val settingsGateway = object : SettingsGateway {
-            override fun bucketSummary(): String = if (config.preset == ProviderPreset.WEBDAV) {
-                val host = runCatching { java.net.URI(config.endpointUrl).host }
-                    .getOrNull()
-                    ?.takeIf { it.isNotBlank() }
-                    ?: config.endpointUrl
-                if (config.bucketName.isNotBlank()) "$host / ${config.bucketName}" else host
-            } else {
-                "${config.bucketName} • ${config.region}"
+            override fun bucketSummary(): String = when (config.preset) {
+                ProviderPreset.SFTP -> {
+                    val parsed = runCatching { SftpPathHelper.parseEndpointUrl(config.endpointUrl) }.getOrNull()
+                    val hostLabel = if (parsed != null) {
+                        if (parsed.port != SftpPathHelper.DEFAULT_PORT) "${parsed.host}:${parsed.port}" else parsed.host
+                    } else {
+                        config.endpointUrl
+                    }
+                    val pathLabel = config.bucketName.ifBlank { "/" }
+                    "$hostLabel • $pathLabel"
+                }
+                ProviderPreset.WEBDAV -> {
+                    val host = runCatching { java.net.URI(config.endpointUrl).host }
+                        .getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: config.endpointUrl
+                    if (config.bucketName.isNotBlank()) "$host / ${config.bucketName}" else host
+                }
+                else -> "${config.bucketName} • ${config.region}"
             }
 
             override suspend fun changePassphrase(newPassphrase: CharArray): CipherSiloResult<Unit> =
@@ -492,6 +511,7 @@ class AppContainer(context: Context) {
                 } else {
                     secretStore.clearCachedMasterKey()
                 }
+                closeActiveStorageProvider()
                 activeMasterKey?.close()
                 activeMasterKey = null
                 activeBackupPipeline = null
@@ -499,12 +519,38 @@ class AppContainer(context: Context) {
                 _sessionState.value = SessionState.Locked(config, canUnlockWithBiometric = canBio)
             }
 
+            override suspend fun disconnectBucket() {
+                repository.cancelActiveManualSync()
+                BackupWorkerRegistry.runner = null
+                BackupWorkerRegistry.onWorkerStopped = null
+                BackupWorkerRegistry.onPauseAction = null
+                BackupWorkerRegistry.onCancelAction = null
+                DownloadWorkerRegistry.runner = null
+                DownloadWorkerRegistry.onWorkerStopped = null
+                DownloadWorkerRegistry.onPauseAction = null
+                DownloadWorkerRegistry.onCancelAction = null
+                workScheduler.cancelImmediateSync()
+                clearAllMediaPreviews()
+                cloudThumbnailSource.clearCache()
+                closeActiveStorageProvider()
+                activeMasterKey?.close()
+                activeMasterKey = null
+                activeBackupPipeline = null
+                pendingMasterKey?.close()
+                pendingMasterKey = null
+                pendingConfig = null
+                secretStore.clearAll()
+                localStore.clearIndexForRebuild()
+                _sessionState.value = SessionState.NeedsOnboarding
+            }
+
             override fun exportRedactedUsageReport(summary: UsageSummary): String =
                 formatRedactedUsageReport(
                     summary = summary,
                     flavor = BuildConfig.DISTRIBUTION_FLAVOR,
                     versionName = BuildConfig.VERSION_NAME,
-                    isWebDav = config.preset == ProviderPreset.WEBDAV
+                    isWebDav = config.preset == ProviderPreset.WEBDAV,
+                    isSftp = config.preset == ProviderPreset.SFTP
                 )
 
             override fun clearThumbnailCache() {
@@ -549,27 +595,41 @@ class AppContainer(context: Context) {
         appVersion = BuildConfig.VERSION_NAME
     )
 
-    private fun storageProviderFor(config: BucketConfig): StorageProvider =
-        if (config.preset == ProviderPreset.WEBDAV) {
-            WebDavStorageProvider(
-                config = config,
-                allowInsecureHttp = BuildConfig.DEBUG,
-                onUsageEvent = { event ->
-                    appScope.launch {
-                        localStore.appendUsageEvent(event)
-                    }
-                }
-            )
-        } else {
-            OkHttpS3StorageProvider(
-                config = config,
-                onUsageEvent = { event ->
-                    appScope.launch {
-                        localStore.appendUsageEvent(event)
-                    }
-                }
-            )
+    private fun closeActiveStorageProvider() {
+        val current = activeStorageProvider
+        activeStorageProvider = null
+        if (current is Closeable) {
+            runCatching { current.close() }
         }
+    }
+
+    private fun storageProviderFor(config: BucketConfig): StorageProvider = when (config.preset) {
+        ProviderPreset.SFTP -> SftpStorageProvider(
+            config = config,
+            onUsageEvent = { event ->
+                appScope.launch {
+                    localStore.appendUsageEvent(event)
+                }
+            }
+        )
+        ProviderPreset.WEBDAV -> WebDavStorageProvider(
+            config = config,
+            allowInsecureHttp = BuildConfig.DEBUG,
+            onUsageEvent = { event ->
+                appScope.launch {
+                    localStore.appendUsageEvent(event)
+                }
+            }
+        )
+        else -> OkHttpS3StorageProvider(
+            config = config,
+            onUsageEvent = { event ->
+                appScope.launch {
+                    localStore.appendUsageEvent(event)
+                }
+            }
+        )
+    }
 
     private fun replacePendingSession(config: BucketConfig, masterKey: MasterKey) {
         pendingMasterKey?.takeIf { it !== masterKey }?.close()
@@ -640,22 +700,29 @@ class AppContainer(context: Context) {
                     CipherSiloResult.Failure(CipherSiloError.AuthError.VaultLocked)
                 } else {
                     ephemeralMk.use { mk ->
-                        val bgPipeline = BackupPipelineEngine(
-                            storage = storageProviderFor(config),
-                            crypto = crypto,
-                            localStore = localStore,
-                            mediaSource = mediaScanner,
-                            localDeviceId = secretStore.getOrCreateDeviceId(),
-                            deviceFriendlyName = deviceFriendlyName(),
-                            appVersion = BuildConfig.VERSION_NAME,
-                            constraintChecker = AndroidSyncConstraintChecker(appContext),
-                            thumbnailGenerator = thumbnailGenerator
-                        )
-                        bgPipeline.runBackupCycle(
-                            masterKey = mk,
-                            preferences = secretStore.loadSyncPreferences(),
-                            onProgress = onProgress
-                        )
+                        val bgStorage = storageProviderFor(config)
+                        try {
+                            val bgPipeline = BackupPipelineEngine(
+                                storage = bgStorage,
+                                crypto = crypto,
+                                localStore = localStore,
+                                mediaSource = mediaScanner,
+                                localDeviceId = secretStore.getOrCreateDeviceId(),
+                                deviceFriendlyName = deviceFriendlyName(),
+                                appVersion = BuildConfig.VERSION_NAME,
+                                constraintChecker = AndroidSyncConstraintChecker(appContext),
+                                thumbnailGenerator = thumbnailGenerator
+                            )
+                            bgPipeline.runBackupCycle(
+                                masterKey = mk,
+                                preferences = secretStore.loadSyncPreferences(),
+                                onProgress = onProgress
+                            )
+                        } finally {
+                            if (bgStorage is Closeable) {
+                                runCatching { bgStorage.close() }
+                            }
+                        }
                     }
                 }
             }

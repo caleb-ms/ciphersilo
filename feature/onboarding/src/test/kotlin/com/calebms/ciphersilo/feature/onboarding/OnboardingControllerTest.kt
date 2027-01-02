@@ -8,6 +8,7 @@ import com.calebms.ciphersilo.core.model.ConnectionProbeResult
 import com.calebms.ciphersilo.core.model.NetworkConstraint
 import com.calebms.ciphersilo.core.model.PassphraseStrength
 import com.calebms.ciphersilo.core.model.ProviderPreset
+import com.calebms.ciphersilo.core.model.SftpAuthMode
 import com.calebms.ciphersilo.core.model.SyncPreferences
 import com.calebms.ciphersilo.core.model.VaultEnvelopeSummary
 import kotlinx.coroutines.test.runTest
@@ -448,5 +449,91 @@ class OnboardingControllerTest {
         )
         fullController.probeConnection()
         assertTrue(fullController.state.value.errorMessage!!.contains("full", ignoreCase = true))
+    }
+
+    @Test
+    fun sftpTofuConfirmationFlowPinsFingerprintAndSupportsPrivateKeyAuth() = runTest {
+        assertEquals(5, ProviderGuides.forPreset(ProviderPreset.SFTP).cards.size)
+
+        var callCount = 0
+        val gateway = object : OnboardingGateway by FakeGateway(
+            probeResult = CipherSiloResult.Success(ConnectionProbeResult(true, existingVaultDetected = false))
+        ) {
+            var lastConfig: BucketConfig? = null
+            override suspend fun probeBucket(config: BucketConfig): CipherSiloResult<ConnectionProbeResult> {
+                lastConfig = config
+                callCount++
+                return if (config.credentials.sftpPinnedHostKeyFingerprint.isNullOrBlank()) {
+                    CipherSiloResult.Failure(
+                        CipherSiloError.AuthError.UntrustedHostKey(
+                            host = "vps.example.com",
+                            port = 2222,
+                            keyAlgorithm = "ssh-ed25519",
+                            fingerprintSha256 = "SHA256:testServerFingerprint123"
+                        )
+                    )
+                } else {
+                    CipherSiloResult.Success(ConnectionProbeResult(true, existingVaultDetected = false))
+                }
+            }
+        }
+
+        val controller = OnboardingController(gateway)
+        controller.selectProvider(ProviderPreset.SFTP)
+        controller.proceedToCredentials()
+        controller.updateSftpHost("vps.example.com")
+        controller.updateSftpPort("2222")
+        controller.updateCredentials(accessKeyId = "backup", bucketName = "/CipherSilo/")
+        controller.selectSftpAuthMode(SftpAuthMode.PRIVATE_KEY)
+        controller.updateSftpPrivateKeyPem("-----BEGIN OPENSSH PRIVATE KEY-----\nTEST\n-----END OPENSSH PRIVATE KEY-----")
+        controller.updateSftpPrivateKeyPassphrase("pw")
+
+        // First probe triggers TOFU confirmation prompt
+        controller.probeConnection()
+        assertEquals(1, callCount)
+        assertEquals("SHA256:testServerFingerprint123", controller.state.value.pendingSftpHostKey?.fingerprintSha256)
+        assertEquals(OnboardingStep.CREDENTIALS_PROBE, controller.state.value.step)
+        assertEquals(null, controller.state.value.errorMessage)
+
+        // Confirming pins fingerprint and re-probes into NEW_VAULT_PASSPHRASE
+        controller.confirmSftpHostKeyAndProbe()
+        assertEquals(2, callCount)
+        assertEquals("SHA256:testServerFingerprint123", controller.state.value.sftpPinnedHostKeyFingerprint)
+        assertEquals(null, controller.state.value.pendingSftpHostKey)
+        assertEquals(OnboardingStep.NEW_VAULT_PASSPHRASE, controller.state.value.step)
+
+        val pinned = gateway.lastConfig!!
+        assertEquals(ProviderPreset.SFTP, pinned.preset)
+        assertEquals("sftp://vps.example.com:2222", pinned.endpointUrl)
+        assertEquals("/CipherSilo", pinned.bucketName)
+        assertEquals(SftpAuthMode.PRIVATE_KEY, pinned.credentials.sftpAuthMode)
+        assertEquals("SHA256:testServerFingerprint123", pinned.credentials.sftpPinnedHostKeyFingerprint)
+
+        // Changing host clears pinned fingerprint so user must re-verify new host
+        controller.updateSftpHost("other.example.com")
+        assertEquals(null, controller.state.value.sftpPinnedHostKeyFingerprint)
+    }
+
+    @Test
+    fun sftpHostKeyMismatchShowsBlockedSecurityWarning() = runTest {
+        val mismatch = CipherSiloError.AuthError.HostKeyMismatch(
+            host = "vps.example.com",
+            port = 22,
+            expectedFingerprint = "SHA256:old",
+            actualFingerprint = "SHA256:new"
+        )
+        val controller = OnboardingController(FakeGateway(probeResult = CipherSiloResult.Failure(mismatch)))
+        controller.selectProvider(ProviderPreset.SFTP)
+        controller.proceedToCredentials()
+        controller.updateSftpHost("vps.example.com")
+        controller.updateCredentials(
+            accessKeyId = "backup",
+            secretAccessKey = "secret",
+            bucketName = "/vault"
+        )
+        controller.probeConnection()
+        assertTrue(controller.state.value.errorMessage!!.contains("host key changed", ignoreCase = true))
+        assertTrue(controller.state.value.errorActionHint!!.contains("SHA256:old"))
+        assertTrue(controller.state.value.errorActionHint!!.contains("SHA256:new"))
     }
 }

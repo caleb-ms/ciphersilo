@@ -271,6 +271,45 @@ object ProviderGuides {
                 )
             )
         ),
+        ProviderPreset.SFTP to ProviderSetupGuide(
+            preset = ProviderPreset.SFTP,
+            subtitle = "Any VPS, NAS, or home server over SSH / SFTP",
+            recommended = false,
+            cards = listOf(
+                ProviderGuideCard(
+                    title = "Confirm SSH / SFTP Access",
+                    bullets = listOf(
+                        "Make sure your server, NAS, or VPS has SSH / SFTP enabled (default port 22, or your custom port)."
+                    )
+                ),
+                ProviderGuideCard(
+                    title = "Pick a Dedicated Vault Folder",
+                    bullets = listOf(
+                        "Create or pick a dedicated empty folder for your vault (e.g., /CipherSilo) so backups stay isolated."
+                    )
+                ),
+                ProviderGuideCard(
+                    title = "Choose Password or SSH Private Key",
+                    bullets = listOf(
+                        "Use Password login for quick setup, or an SSH Private Key (OpenSSH Ed25519 / RSA, recommended for VPS and NAS setups)."
+                    )
+                ),
+                ProviderGuideCard(
+                    title = "Verify & Trust the Server Fingerprint",
+                    bullets = listOf(
+                        "On first connection, verify and trust your server's SHA-256 SSH fingerprint to protect against tampering.",
+                        "If the server's fingerprint ever changes later, CipherSilo blocks the connection automatically."
+                    ),
+                    warningNote = "Only tap Trust & Connect if the fingerprint matches your server (check with ssh-keygen -lf on the host)."
+                ),
+                ProviderGuideCard(
+                    title = "Safe Disconnect Anytime",
+                    bullets = listOf(
+                        "Disconnecting removes local credentials, private keys, and the pinned fingerprint from your phone without deleting your encrypted server backups."
+                    )
+                )
+            )
+        ),
         ProviderPreset.CUSTOM_S3 to ProviderSetupGuide(
             preset = ProviderPreset.CUSTOM_S3,
             subtitle = "Self-hosted MinIO, Ceph, or compatible S3 API",
@@ -312,6 +351,7 @@ object ProviderGuides {
         guides.getValue(ProviderPreset.BACKBLAZE_B2),
         guides.getValue(ProviderPreset.GCS),
         guides.getValue(ProviderPreset.WEBDAV),
+        guides.getValue(ProviderPreset.SFTP),
         guides.getValue(ProviderPreset.CUSTOM_S3)
     )
 

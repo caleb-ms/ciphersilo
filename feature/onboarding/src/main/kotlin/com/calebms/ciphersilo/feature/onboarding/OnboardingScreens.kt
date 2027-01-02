@@ -1,5 +1,7 @@
 package com.calebms.ciphersilo.feature.onboarding
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -71,6 +74,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalAutofillManager
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
@@ -85,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import com.calebms.ciphersilo.core.model.AddressingStyle
 import com.calebms.ciphersilo.core.model.NetworkConstraint
 import com.calebms.ciphersilo.core.model.ProviderPreset
+import com.calebms.ciphersilo.core.model.SftpAuthMode
 import kotlinx.coroutines.launch
 
 @Composable
@@ -225,7 +230,8 @@ fun OnboardingFlow(
             OnboardingStep.CREDENTIALS_PROBE -> CredentialsStep(
                 state = state,
                 controller = controller,
-                onTestConnection = { scope.launch { controller.probeConnection() } }
+                onTestConnection = { scope.launch { controller.probeConnection() } },
+                onShowSnackbar = onShowSnackbar
             )
             OnboardingStep.NEW_VAULT_PASSPHRASE -> NewVaultPassphraseStep(
                 state = state,
@@ -312,6 +318,7 @@ private fun ProviderLogoBadge(preset: ProviderPreset) {
         ProviderPreset.BACKBLAZE_B2 -> R.drawable.ic_provider_backblaze_b2 to Color(0xFFE21E29).copy(alpha = 0.14f)
         ProviderPreset.GCS -> R.drawable.ic_provider_gcs to Color(0xFF4285F4).copy(alpha = 0.14f)
         ProviderPreset.WEBDAV -> R.drawable.ic_provider_webdav to Color(0xFF0082C9).copy(alpha = 0.14f)
+        ProviderPreset.SFTP -> R.drawable.ic_provider_sftp to Color(0xFF10B981).copy(alpha = 0.14f)
         ProviderPreset.CUSTOM_S3 -> R.drawable.ic_provider_custom_s3 to MaterialTheme.colorScheme.primaryContainer
     }
     Box(
@@ -413,7 +420,7 @@ private fun ChooseProviderStep(
 ) {
     Text("Choose Storage Provider", style = MaterialTheme.typography.headlineMedium)
     Text(
-        "Connect any private S3-compatible bucket or WebDAV server you own.",
+        "Connect any private S3-compatible bucket, WebDAV, or SFTP server you own.",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
@@ -424,6 +431,7 @@ private fun ChooseProviderStep(
             ProviderPreset.BACKBLAZE_B2 -> "Compatible with Backblaze B2 S3 API"
             ProviderPreset.GCS -> "S3 Interoperability (HMAC keys, no GMS)"
             ProviderPreset.WEBDAV -> "Nextcloud, ownCloud, Synology, Hetzner"
+            ProviderPreset.SFTP -> "VPS, NAS, or OpenSSH server (TOFU pinned)"
             ProviderPreset.CUSTOM_S3 -> "Self-hosted MinIO, Ceph, or custom S3"
         }
         TonalCard(
@@ -623,10 +631,67 @@ private fun ProviderGuideStep(
 private fun CredentialsStep(
     state: OnboardingUiState,
     controller: OnboardingController,
-    onTestConnection: () -> Unit
+    onTestConnection: () -> Unit,
+    onShowSnackbar: (String) -> Unit = {}
 ) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var showAdvanced by rememberSaveable(state.selectedPreset) {
         mutableStateOf(state.selectedPreset == ProviderPreset.CUSTOM_S3)
+    }
+
+    state.pendingSftpHostKey?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { controller.dismissSftpHostKeyPrompt() },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Trust this server's fingerprint?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "First time connecting to ${pending.host}:${pending.port}. " +
+                            "Verify this SHA-256 fingerprint matches your server before continuing:",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Algorithm: ${pending.keyAlgorithm}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = pending.fingerprintSha256,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    Text(
+                        "CipherSilo pins this fingerprint in Android Keystore and blocks future connections if it ever changes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { scope.launch { controller.confirmSftpHostKeyAndProbe() } }) {
+                    Text("Trust & Connect")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { controller.dismissSftpHostKeyPrompt() }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     Row(
@@ -953,6 +1018,187 @@ private fun CredentialsStep(
             )
         }
 
+        ProviderPreset.SFTP -> {
+            var showSftpPassword by rememberSaveable { mutableStateOf(false) }
+            var showSftpKeyPassphrase by rememberSaveable { mutableStateOf(false) }
+            val importKeyLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri != null) {
+                    val result = runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            val maxBytes = 64 * 1024
+                            val out = java.io.ByteArrayOutputStream()
+                            val chunk = ByteArray(4096)
+                            while (true) {
+                                val read = stream.read(chunk)
+                                if (read < 0) break
+                                if (out.size() + read > maxBytes) {
+                                    error("Key file is too large (max 64 KiB).")
+                                }
+                                out.write(chunk, 0, read)
+                            }
+                            String(out.toByteArray(), Charsets.UTF_8)
+                        } ?: error("Could not read key file.")
+                    }
+                    result.onSuccess { pem ->
+                        controller.updateSftpPrivateKeyPem(pem)
+                        onShowSnackbar("SSH private key loaded into memory.")
+                    }.onFailure { err ->
+                        onShowSnackbar(err.message ?: "Failed to read key file.")
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = state.sftpHost,
+                    onValueChange = { controller.updateSftpHost(it) },
+                    label = { Text("Host / IP") },
+                    supportingText = { Text("e.g., nas.example.com") },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = state.sftpPort,
+                    onValueChange = { controller.updateSftpPort(it) },
+                    label = { Text("Port") },
+                    supportingText = { Text("22") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.width(92.dp),
+                    singleLine = true
+                )
+            }
+            OutlinedTextField(
+                value = state.accessKeyId,
+                onValueChange = { controller.updateCredentials(accessKeyId = it) },
+                label = { Text("Username") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = state.bucketName,
+                onValueChange = { controller.updateCredentials(bucketName = it) },
+                label = { Text("Remote Vault Path") },
+                supportingText = { Text("e.g., /CipherSilo or /home/user/vault") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = state.sftpAuthMode == SftpAuthMode.PASSWORD,
+                    onClick = { controller.selectSftpAuthMode(SftpAuthMode.PASSWORD) },
+                    label = { Text("Password") }
+                )
+                FilterChip(
+                    selected = state.sftpAuthMode == SftpAuthMode.PRIVATE_KEY,
+                    onClick = { controller.selectSftpAuthMode(SftpAuthMode.PRIVATE_KEY) },
+                    label = { Text("SSH Private Key") }
+                )
+            }
+            if (state.sftpAuthMode == SftpAuthMode.PASSWORD) {
+                OutlinedTextField(
+                    value = state.secretAccessKey,
+                    onValueChange = { controller.updateCredentials(secretAccessKey = it) },
+                    label = { Text("Password") },
+                    supportingText = { Text("Stored encrypted in Android Keystore") },
+                    visualTransformation = if (showSftpPassword) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { showSftpPassword = !showSftpPassword }) {
+                            Icon(
+                                imageVector = if (showSftpPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showSftpPassword) "Hide password" else "Show password"
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+            } else {
+                OutlinedTextField(
+                    value = state.sftpPrivateKeyPem,
+                    onValueChange = { controller.updateSftpPrivateKeyPem(it) },
+                    label = { Text("OpenSSH / PEM Private Key") },
+                    supportingText = { Text("Ed25519 or RSA private key (stored in Keystore only)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 3,
+                    maxLines = 6,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                )
+                OutlinedButton(
+                    onClick = { importKeyLauncher.launch(arrayOf("*/*")) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Import Private Key File")
+                }
+                OutlinedTextField(
+                    value = state.sftpPrivateKeyPassphrase,
+                    onValueChange = { controller.updateSftpPrivateKeyPassphrase(it) },
+                    label = { Text("Key Passphrase (optional)") },
+                    supportingText = { Text("Leave blank if your key has no passphrase") },
+                    visualTransformation = if (showSftpKeyPassphrase) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { showSftpKeyPassphrase = !showSftpKeyPassphrase }) {
+                            Icon(
+                                imageVector = if (showSftpKeyPassphrase) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showSftpKeyPassphrase) "Hide passphrase" else "Show passphrase"
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+            }
+            state.sftpPinnedHostKeyFingerprint?.let { pinned ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Host key pinned",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = pinned,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         ProviderPreset.CUSTOM_S3 -> {
             OutlinedTextField(
                 value = state.endpointUrl,
@@ -995,7 +1241,7 @@ private fun CredentialsStep(
     }
 
     when (state.selectedPreset) {
-        ProviderPreset.WEBDAV -> Unit
+        ProviderPreset.WEBDAV, ProviderPreset.SFTP -> Unit
         ProviderPreset.CUSTOM_S3 -> AddressingStyleChips(state, controller)
         else -> {
             TextButton(onClick = { showAdvanced = !showAdvanced }) {

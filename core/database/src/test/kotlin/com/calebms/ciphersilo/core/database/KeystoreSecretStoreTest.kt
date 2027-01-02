@@ -6,6 +6,7 @@ import com.calebms.ciphersilo.core.model.MasterKey
 import com.calebms.ciphersilo.core.model.NetworkConstraint
 import com.calebms.ciphersilo.core.model.ProviderPreset
 import com.calebms.ciphersilo.core.model.SensitiveBytes
+import com.calebms.ciphersilo.core.model.SftpAuthMode
 import com.calebms.ciphersilo.core.model.StorageCredentials
 import com.calebms.ciphersilo.core.model.SyncPreferences
 import org.junit.Assert.assertArrayEquals
@@ -111,5 +112,38 @@ class KeystoreSecretStoreTest {
         file.writeBytes(bytes)
 
         store.loadBucketConfig()
+    }
+
+    @Test
+    fun sftpPrivateKeyPassphraseAndPinnedHostKeyRoundTripAndWipeOnClearAll() {
+        val file = File(tempFolder.root, "secrets_sftp.enc")
+        val store = EncryptedPreferenceStore(file, SoftwareAesGcmCipher())
+        val fakePem = "-----BEGIN OPENSSH PRIVATE KEY-----\nTESTKEYMATERIAL\n-----END OPENSSH PRIVATE KEY-----"
+        val config = BucketConfig(
+            preset = ProviderPreset.SFTP,
+            endpointUrl = "sftp://nas.example.com:2222",
+            bucketName = "/CipherSilo",
+            region = "sftp",
+            addressingStyle = AddressingStyle.PATH_STYLE,
+            credentials = StorageCredentials(
+                accessKeyId = "nasuser",
+                secretAccessKey = "",
+                sftpAuthMode = SftpAuthMode.PRIVATE_KEY,
+                sftpPrivateKeyPem = fakePem,
+                sftpPrivateKeyPassphrase = "secret-key-passphrase",
+                sftpPinnedHostKeyFingerprint = "SHA256:pinnedFingerprintValue"
+            )
+        )
+        store.saveBucketConfig(config)
+
+        val rawText = file.readBytes().toString(Charsets.ISO_8859_1)
+        assertFalse(rawText.contains("TESTKEYMATERIAL"))
+        assertFalse(rawText.contains("secret-key-passphrase"))
+        assertFalse(rawText.contains("pinnedFingerprintValue"))
+
+        assertEquals(config, store.loadBucketConfig())
+
+        store.clearAll()
+        assertNull(store.loadBucketConfig())
     }
 }
